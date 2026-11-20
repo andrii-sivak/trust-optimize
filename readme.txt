@@ -4,7 +4,7 @@ Tags: webp, avif, images, performance, optimization
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.0.0
+Stable tag: 1.1.0
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -189,6 +189,15 @@ Filters:
 
 == Changelog ==
 
+= 1.1.0 =
+* Requires WordPress 7.0 or higher. Upgrades the database schema to 1.2.0, including removal of unused bulk job columns.
+* Safer conversion ownership and file publication, dead worker recovery, and bulk Pause/Resume that parks queued attachments.
+* Conversion diagnostics with retention limits and a setting to stop new logging; a saved off setting survives updates.
+* Fixes upload intermediate sizes, configured encoder quality, UTC job timestamps and documented WP-CLI command names.
+* Existing variants are not automatically reprocessed. To apply encoder quality, remove optimized files and convert again.
+* Downgrading plugin files alone is unsupported after migration. Restore a consistent backup of both files and database.
+* See CHANGELOG.md in the plugin for the complete list.
+
 = 1.0.0 =
 * First public release.
 * WebP and AVIF conversion of every JPEG and PNG size WordPress generates, delivered through `<picture>` on top of the core `srcset`.
@@ -197,6 +206,9 @@ Filters:
 * See CHANGELOG.md in the plugin for the complete list.
 
 == Upgrade Notice ==
+
+= 1.1.0 =
+Requires WordPress 7.0+. Migrates the database to schema 1.2.0 and drops unused job columns. Back up files and database together; downgrade requires restoring both. Existing variants are not automatically reprocessed: remove optimized files and convert again to apply encoder quality.
 
 = 1.0.0 =
 First public release.
