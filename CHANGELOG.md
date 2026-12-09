@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-20
+
 ### Added
 - The Codex Amelia profile delegates implementation of approved BMAD specs and stories to GPT-6.1 Sol with medium reasoning effort.
 - Conversion diagnostics, on unless Settings > "Keep diagnostic logs" is saved off. A missing `trust_optimize_diagnostics` option and the stored string `1` record JSONL start and result lines under `uploads/to-logs`. The stored string `0` stops new measurements and new lines, leaves existing files, and still runs the periodic cleanup. A saved off stays after an update. Each site keeps at most 512 MiB of these logs; a file rotates at 8 MiB, and periodic cleanup on administrator visits deletes files more than 60 days after their last write. When the site limit is reached, the oldest files are deleted and conversion continues. The plugin writes deny files (`.htaccess`, `web.config`, `index.php`) and never prints a URL; a server that ignores those files can still serve the directory.
