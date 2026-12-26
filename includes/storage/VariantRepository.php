@@ -39,6 +39,13 @@ class VariantRepository {
 	const NULLABLE_COLUMNS = array( 'relative_path', 'file_hash', 'reason' );
 
 	/**
+	 * Columns that describe the file of a finished variant, apart from its path.
+	 *
+	 * @var string[]
+	 */
+	const FILE_COLUMNS = array( 'width', 'height', 'quality', 'file_size', 'source_file_size', 'file_hash', 'reason' );
+
+	/**
 	 * Columns written by upsert(), with defaults for a new row.
 	 *
 	 * @var array
@@ -321,34 +328,60 @@ class VariantRepository {
 	}
 
 	/**
-	 * Which other attachments have a variant row with one of the paths.
+	 * Variant rows that have a relative path, of any attachment and status.
 	 *
-	 * @param int      $attachment_id Attachment to ignore.
-	 * @param string[] $paths         Paths relative to uploads.
-	 * @return int[] Attachment ID keyed by path.
+	 * Not cached: the answer decides what happens to a file, so it must be current.
+	 *
+	 * @param string $relative_path Path relative to uploads.
+	 * @return array[] Rows ordered by id.
 	 */
-	public function find_other_owners( $attachment_id, array $paths ) {
+	public function find_by_path( $relative_path ) {
 		global $wpdb;
 
-		if ( empty( $paths ) ) {
-			return array();
-		}
-
-		$in    = implode( ', ', array_fill( 0, count( $paths ), '%s' ) );
-		$rows  = $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT attachment_id, relative_path FROM {$this->table()} WHERE attachment_id <> %d AND relative_path IN ({$in})",
-				array_merge( array( (int) $attachment_id ), $paths )
-			),
+		$rows = $wpdb->get_results(
+			$wpdb->prepare( 'SELECT * FROM %i WHERE relative_path = %s ORDER BY id', $this->table(), $relative_path ),
 			ARRAY_A
 		);
-		$found = array();
 
-		foreach ( (array) $rows as $row ) {
-			$found += array( $row['relative_path'] => (int) $row['attachment_id'] );
+		return array_map( array( $this, 'normalize' ), (array) $rows );
+	}
+
+	/**
+	 * Describe the shared file in the rows that did not write it.
+	 *
+	 * This is not work on those rows, so their status and updated_at stay.
+	 *
+	 * @param array[] $rows Rows to change.
+	 * @param array   $data Values of FILE_COLUMNS; other keys are ignored.
+	 */
+	public function copy_file_data( array $rows, array $data ) {
+		global $wpdb;
+
+		$data = array_intersect_key( $data, array_flip( self::FILE_COLUMNS ) );
+
+		if ( ! $rows || ! $data ) {
+			return;
 		}
 
-		return $found;
+		$sets = array();
+		$args = array( $this->table() );
+		foreach ( $data as $column => $value ) {
+			list( $placeholder, $arg ) = $this->placeholder( $column, $value );
+			$sets[]                    = "{$column} = {$placeholder}";
+			if ( null !== $arg ) {
+				$args[] = $arg;
+			}
+		}
+
+		$ids = array_map( 'intval', array_column( $rows, 'id' ) );
+		$in  = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+
+		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Column names are whitelisted by self::FILE_COLUMNS, every value is a bound placeholder.
+		$wpdb->query( $wpdb->prepare( 'UPDATE %i SET ' . implode( ', ', $sets ) . " WHERE id IN ({$in})", array_merge( $args, $ids ) ) );
+
+		foreach ( array_unique( array_column( $rows, 'attachment_id' ) ) as $attachment_id ) {
+			$this->invalidate( $attachment_id );
+		}
 	}
 
 	/**

@@ -51,22 +51,23 @@ class FileOwnershipTest extends WP_UnitTestCase {
 		);
 	}
 
-	public function test_a_variant_path_is_shared_only_with_a_row_of_another_attachment() {
+	public function test_a_file_is_left_to_the_rows_of_other_attachments_only() {
 		$this->variant( 2001, 'ownership/photo.jpg.webp' );
 
-		$this->assertFalse( $this->ownership->shared_with_other_variant( 2001, 'ownership/photo.jpg.webp' ), 'Its own row is not another owner.' );
-		$this->assertFalse( $this->ownership->shared_with_other_variant( 2001, 'ownership/other.jpg.webp' ) );
+		$this->assertFalse( $this->ownership->leave_to_other_rows( 'ownership/photo.jpg.webp', 'abc', 2001 ), 'Its own row is not another owner.' );
+		$this->assertFalse( $this->ownership->leave_to_other_rows( 'ownership/other.jpg.webp', 'abc', 2001 ) );
+		$this->assertNull( $this->variants->get_for_attachment( 2001 )[0]['file_hash'], 'Nothing is copied to its own row.' );
 
 		$this->variant( 2002, 'ownership/photo.jpg.webp' );
 
-		$this->assertTrue( $this->ownership->shared_with_other_variant( 2001, 'ownership/photo.jpg.webp' ) );
-		$this->assertTrue( $this->ownership->shared_with_other_variant( 2002, 'ownership/photo.jpg.webp' ) );
+		$this->assertTrue( $this->ownership->leave_to_other_rows( 'ownership/photo.jpg.webp', null, 2001 ), 'A row without a hash is an owner too.' );
+		$this->assertNull( $this->variants->get_for_attachment( 2002 )[0]['file_hash'], 'Nothing unconfirmed is copied.' );
+		$this->assertTrue( $this->ownership->leave_to_other_rows( 'ownership/photo.jpg.webp', 'abc', 2001 ) );
+		$this->assertSame( 'abc', $this->variants->get_for_attachment( 2002 )[0]['file_hash'] );
+		$this->assertTrue( $this->ownership->leave_to_other_rows( 'ownership/photo.jpg.webp', 'abc' ), 'Without an excluded attachment every row counts.' );
 	}
 
-	public function test_an_empty_path_is_never_shared_nor_an_attachment_file() {
-		$this->variant( 2003, 'ownership/a.jpg.webp' );
-
-		$this->assertFalse( $this->ownership->shared_with_other_variant( 2004, '' ) );
+	public function test_an_empty_path_is_never_an_attachment_file() {
 		$this->assertFalse( $this->ownership->is_attachment_file( '' ) );
 	}
 

@@ -220,6 +220,67 @@ class ImageCleanupServiceTest extends WP_UnitTestCase {
 		$this->assertSame( array(), $this->variants->get_for_attachment( 1021 ) );
 	}
 
+	public function test_a_neighbour_without_a_hash_gets_it_and_can_delete_the_file_later() {
+		$this->variant( 1024, 'handover.jpg.webp' );
+		$this->unconfirmed( 1025, 'handover.jpg.webp', VariantStatus::DONE );
+		file_put_contents( $this->dir . '/handover.jpg.webp', 'variant bytes' );
+
+		$first = $this->cleanup->cleanup_attachment( 1024 );
+
+		$this->assertSame( 'shared_file', $first->get_data()['skipped'][0]['reason'] );
+		$this->assertSame( hash( 'sha256', 'variant bytes' ), $this->variants->get_for_attachment( 1025 )[0]['file_hash'] );
+		$this->assertSame( VariantStatus::DONE, $this->variants->get_for_attachment( 1025 )[0]['status'] );
+
+		$this->cleanup->cleanup_attachment( 1025 );
+
+		$this->assertFileDoesNotExist( $this->dir . '/handover.jpg.webp' );
+	}
+
+	public function test_a_row_leaves_done_before_other_owners_are_looked_up() {
+		$this->variant( 1026, 'order.jpg.webp' );
+		$this->unconfirmed( 1027, 'order.jpg.webp', VariantStatus::PROCESSING );
+		file_put_contents( $this->dir . '/order.jpg.webp', 'variant bytes' );
+		$seen  = null;
+		$watch = function ( $query ) use ( &$seen, &$watch ) {
+			if ( false !== strpos( $query, 'WHERE relative_path = ' ) ) {
+				remove_filter( 'query', $watch );
+				$this->variants->invalidate( 1026 );
+				$seen = $this->variants->get_for_attachment( 1026 )[0]['status'];
+			}
+
+			return $query;
+		};
+		add_filter( 'query', $watch );
+
+		$this->cleanup->cleanup_attachment( 1026 );
+
+		$this->assertSame( VariantStatus::FAILED, $seen, 'A duplicate looking for a done row finds none from here on.' );
+		$this->assertFileExists( $this->dir . '/order.jpg.webp', 'The duplicate reserved the path.' );
+	}
+
+	public function test_a_database_error_on_the_first_write_keeps_the_file_and_the_row() {
+		global $wpdb;
+
+		$this->variant( 1028, 'dberror.jpg.webp' );
+		$break = static function ( $query ) {
+			return false !== strpos( $query, "status = 'failed'" ) ? 'SELECT * FROM trust_optimize_no_such_table' : $query;
+		};
+		add_filter( 'query', $break );
+		$wpdb->suppress_errors( true );
+
+		try {
+			$result = $this->cleanup->cleanup_attachment( 1028 );
+		} finally {
+			remove_filter( 'query', $break );
+			$wpdb->suppress_errors( false );
+		}
+
+		$this->assertTrue( $result->is_failed() );
+		$this->assertSame( 'delete_failed', $result->get_errors()[0]['reason'] );
+		$this->assertFileExists( $this->dir . '/dberror.jpg.webp' );
+		$this->assertSame( VariantStatus::DONE, $this->variants->get_for_attachment( 1028 )[0]['status'] );
+	}
+
 	public function test_cleanup_variants_keeps_a_shared_file_too() {
 		$this->variant( 1022, 'shared2.jpg.webp' );
 		$this->variant( 1023, 'shared2.jpg.webp' );
