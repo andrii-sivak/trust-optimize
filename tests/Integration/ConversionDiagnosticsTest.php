@@ -928,7 +928,7 @@ class ConversionDiagnosticsTest extends WP_UnitTestCase {
 	}
 
 	private function converter( ?ConversionDiagnostics $diagnostics = null, ?AtomicImageWriter $writer = null ) {
-		return new ImageConverter( $this->variants, $writer ?? new AtomicImageWriter( new FileOwnership( $this->variants ) ), new CapabilityService(), $this->attachments, $diagnostics );
+		return new ImageConverter( $this->variants, $writer ?? new AtomicImageWriter( new FileOwnership( $this->variants ) ), new CapabilityService(), $this->attachments, new FileOwnership( $this->variants ), $diagnostics );
 	}
 
 	/**

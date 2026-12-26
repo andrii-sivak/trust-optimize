@@ -13,6 +13,7 @@ use TrustOptimize\Capabilities\CapabilityService;
 use TrustOptimize\Diagnostics\ConversionDiagnostics;
 use TrustOptimize\Domain\VariantStatus;
 use TrustOptimize\Files\AtomicImageWriter;
+use TrustOptimize\Files\FileOwnership;
 use TrustOptimize\Naming\VariantNaming;
 use TrustOptimize\Settings\OptimizationSettings;
 use TrustOptimize\Storage\AttachmentRepository;
@@ -61,6 +62,13 @@ class ImageConverter {
 	private $attachments;
 
 	/**
+	 * File ownership checks.
+	 *
+	 * @var FileOwnership
+	 */
+	private $ownership;
+
+	/**
 	 * Conversion diagnostics writer, or null when the converter was built without one.
 	 *
 	 * @var ConversionDiagnostics|null
@@ -74,13 +82,15 @@ class ImageConverter {
 	 * @param AtomicImageWriter          $writer       Atomic file writer.
 	 * @param CapabilityService          $capabilities Capability service.
 	 * @param AttachmentRepository       $attachments  Attachment repository.
+	 * @param FileOwnership              $ownership    File ownership checks.
 	 * @param ConversionDiagnostics|null $diagnostics  Opt-in diagnostics writer.
 	 */
-	public function __construct( VariantRepository $variants, AtomicImageWriter $writer, CapabilityService $capabilities, AttachmentRepository $attachments, ?ConversionDiagnostics $diagnostics = null ) {
+	public function __construct( VariantRepository $variants, AtomicImageWriter $writer, CapabilityService $capabilities, AttachmentRepository $attachments, FileOwnership $ownership, ?ConversionDiagnostics $diagnostics = null ) {
 		$this->variants     = $variants;
 		$this->writer       = $writer;
 		$this->capabilities = $capabilities;
 		$this->attachments  = $attachments;
+		$this->ownership    = $ownership;
 		$this->diagnostics  = $diagnostics;
 	}
 
@@ -89,7 +99,8 @@ class ImageConverter {
 	 *
 	 * The row moves pending -> processing -> done | skipped | failed, every step guarded by the attempt's
 	 * token. A variant that is not smaller than its source is not kept. A format that no editor can write
-	 * is downgraded in the capability service.
+	 * is downgraded in the capability service. When another attachment with the same source already has
+	 * this very variant, its file data is taken over and nothing is encoded or published.
 	 *
 	 * The file is written to a temporary name first. Moving it into place replaces a file that may be served,
 	 * so that step runs under the attempt's lease on the attachment row: a worker that lost its attempt (it was
@@ -150,9 +161,6 @@ class ImageConverter {
 		$reserve = null !== $target_path && ( ! file_exists( $target_path ) || $this->variants->owns( $target_relative ) );
 		$claimed = $reserve && empty( $variant_row['relative_path'] );
 
-		// The file already at the target may be replaced only when it is what this row recorded.
-		$owned_hash = ( $variant_row['relative_path'] ?? null ) === $target_relative && ! empty( $variant_row['file_hash'] ) ? $variant_row['file_hash'] : null;
-
 		if ( ! $this->variants->transition( $id, VariantStatus::PENDING, VariantStatus::PROCESSING, $reserve ? array( 'relative_path' => $target_relative ) : array(), $token ) ) {
 			return OptimizeResult::skipped( 'not_pending' );
 		}
@@ -165,6 +173,14 @@ class ImageConverter {
 
 		$source_size = (int) wp_filesize( $source_path );
 		$quality     = $settings->quality_for( $format );
+
+		// Looked up only once the path is reserved: a cleanup that runs now either sees the reservation or has
+		// already taken its row out of "done".
+		$donor = $reserve ? $this->ownership->find_donor( $variant_row, $target_relative, $source_size, $quality ) : null;
+
+		if ( $donor ) {
+			return $this->accept( $id, $donor, $token, $session );
+		}
 
 		if ( $session ) {
 			try {
@@ -210,9 +226,9 @@ class ImageConverter {
 			return $this->fail( $id, $token, 'quality_failed', $quality_set->get_error_message(), $claimed, $source_size );
 		}
 
-		// A file at the target that is not what this row recorded is not ours: say so before spending the encoding on it.
-		if ( null !== $target_path && file_exists( $target_path ) && ! $this->writer->owns_target( $target_path, $owned_hash ) ) {
-			return $this->fail( $id, $token, 'target_exists_foreign', 'Target file exists and is not the TrustOptimize variant its row recorded.', $claimed, $source_size );
+		// A file at the target that no row recorded is not ours: say so before spending the encoding on it.
+		if ( null !== $target_path && file_exists( $target_path ) && ! $this->writer->owns_target( $target_path, $this->ownership->confirmed_hash( $variant_row, $target_relative ) ) ) {
+			return $this->fail( $id, $token, 'target_exists_foreign', 'Target file exists and is not a TrustOptimize variant any row recorded.', $claimed, $source_size );
 		}
 
 		$saved = null === $target_path
@@ -264,18 +280,20 @@ class ImageConverter {
 			);
 			wp_delete_file( $saved['path'] );
 
-			if ( ! $skipped || ! file_exists( $target_path ) || ! $this->writer->owns_target( $target_path, $owned_hash ) ) {
+			$confirmed = $skipped ? $this->ownership->confirmed_hash( $variant_row, $target_relative ) : null;
+
+			if ( ! $skipped || ! $this->writer->owns_target( $target_path, $confirmed ) ) {
 				return OptimizeResult::skipped( $skipped ? 'not_smaller' : 'row_gone' );
 			}
 
-			// The row's previous file may be served until now: it goes only inside a publication that holds the attempt.
+			// The previous file may be served until now: it goes only inside a publication that holds the attempt.
 			$lease = $this->attachments->take_lease( $attachment_id, $token );
 
 			if ( true !== $lease ) {
 				return null === $lease ? OptimizeResult::skipped( 'not_smaller' ) : OptimizeResult::skipped( 'attempt_lost' );
 			}
 
-			$this->discard_unowned_file( $target_path, $target_relative );
+			$this->discard_unowned_file( $target_path, $target_relative, $confirmed );
 			$data = $this->attachments->release_lease( $attachment_id, $token ) ? array() : array( 'lease_kept' => true );
 
 			return OptimizeResult::skipped( 'not_smaller', $data );
@@ -293,26 +311,48 @@ class ImageConverter {
 			return OptimizeResult::skipped( 'attempt_lost' );
 		}
 
-		$saved = $this->writer->publish( $saved, $target_path, $owned_hash );
+		// Another attachment may have published this variant while this one was being encoded.
+		$donor = $reserve ? $this->ownership->find_donor( $variant_row, $target_relative, $source_size, $quality ) : null;
+
+		if ( $donor ) {
+			wp_delete_file( $saved['path'] );
+
+			return $this->accept( $id, $donor, $token, $session, $attachment_id );
+		}
+
+		$saved = $this->writer->publish( $saved, $target_path, $this->ownership->confirmed_hash( $variant_row, $target_relative ) );
 
 		if ( is_wp_error( $saved ) ) {
 			return $this->fail( $id, $token, $this->failure_reason( $saved ), $saved->get_error_message(), $claimed, $source_size, $attachment_id );
 		}
 
+		$file = array(
+			'width'            => (int) ( $saved['width'] ?? 0 ),
+			'height'           => (int) ( $saved['height'] ?? 0 ),
+			'quality'          => $quality,
+			'file_size'        => $file_size,
+			'source_file_size' => $source_size,
+			'file_hash'        => (string) hash_file( 'sha256', $saved['path'] ),
+			'reason'           => $quality_note,
+		);
+
+		// Finished rows of other attachments must not describe the file that was just replaced. They are told
+		// before the own row finishes, so that they confirm the new file even if this worker dies here.
+		$this->variants->copy_file_data(
+			array_filter(
+				$this->variants->find_by_path( $target_relative ),
+				static function ( $row ) use ( $id ) {
+					return $row['id'] !== $id && VariantStatus::DONE === $row['status'];
+				}
+			),
+			$file
+		);
+
 		$published = $this->variants->transition(
 			$id,
 			VariantStatus::PROCESSING,
 			VariantStatus::DONE,
-			array(
-				'relative_path'    => $target_relative,
-				'width'            => (int) ( $saved['width'] ?? 0 ),
-				'height'           => (int) ( $saved['height'] ?? 0 ),
-				'quality'          => $quality,
-				'file_size'        => $file_size,
-				'source_file_size' => $source_size,
-				'file_hash'        => (string) hash_file( 'sha256', $saved['path'] ),
-				'reason'           => $quality_note,
-			),
+			array( 'relative_path' => $target_relative ) + $file,
 			$token
 		);
 
@@ -325,12 +365,44 @@ class ImageConverter {
 
 		// The row was removed while the file was being written: nothing may point at the file now.
 		if ( ! $published ) {
-			$this->discard_unowned_file( $saved['path'], $target_relative );
+			$this->discard_unowned_file( $saved['path'], $target_relative, $file['file_hash'] );
 
 			return OptimizeResult::skipped( 'row_gone', $data );
 		}
 
 		return OptimizeResult::success( 'done', array( 'relative_path' => $target_relative ) + $data );
+	}
+
+	/**
+	 * Finish a row with the file another attachment's variant already describes.
+	 *
+	 * @param int           $id           Variant row id.
+	 * @param array         $donor        Finished row of the same file.
+	 * @param string        $token        Token of the attempt.
+	 * @param stdClass|null $session      Diagnostics session, or null when recording is off.
+	 * @param int|null      $lease_holder Attachment ID whose publication lease this run holds and gives up now.
+	 * @return OptimizeResult
+	 */
+	private function accept( $id, array $donor, $token, $session, $lease_holder = null ) {
+		$accepted = $this->variants->transition(
+			$id,
+			VariantStatus::PROCESSING,
+			VariantStatus::DONE,
+			array_intersect_key( $donor, array_flip( array_merge( array( 'relative_path' ), VariantRepository::FILE_COLUMNS ) ) ),
+			$token
+		);
+
+		$data = null !== $lease_holder && ! $this->attachments->release_lease( $lease_holder, $token ) ? array( 'lease_kept' => true ) : array();
+
+		if ( ! $accepted ) {
+			return OptimizeResult::skipped( 'row_gone', $data );
+		}
+
+		if ( $session ) {
+			$session->result_reason = 'shared_file';
+		}
+
+		return OptimizeResult::success( 'done', array( 'relative_path' => $donor['relative_path'] ) + $data );
 	}
 
 	/**
@@ -361,13 +433,14 @@ class ImageConverter {
 	}
 
 	/**
-	 * Delete a file the converter has just written unless a variant row still points at it.
+	 * Delete a file the converter gives up unless a variant row still points at it.
 	 *
 	 * @param string $path          Absolute path of the file.
 	 * @param string $relative_path Path relative to uploads.
+	 * @param string $hash          Confirmed hash of the file, passed on to the rows that keep it.
 	 */
-	private function discard_unowned_file( $path, $relative_path ) {
-		if ( ! $this->variants->owns( $relative_path ) ) {
+	private function discard_unowned_file( $path, $relative_path, $hash ) {
+		if ( ! $this->ownership->leave_to_other_rows( $relative_path, $hash ) ) {
 			wp_delete_file( $path );
 		}
 	}

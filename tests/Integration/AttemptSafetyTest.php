@@ -91,7 +91,7 @@ class AttemptSafetyTest extends WP_UnitTestCase {
 		$this->variants    = new VariantRepository( $database );
 		$this->attachments = new AttachmentRepository( $database, $this->variants );
 		$this->writer      = new Interrupted_Writer( new FileOwnership( $this->variants ) );
-		$this->converter   = new ImageConverter( $this->variants, $this->writer, new CapabilityService(), $this->attachments );
+		$this->converter   = new ImageConverter( $this->variants, $this->writer, new CapabilityService(), $this->attachments, new FileOwnership( $this->variants ) );
 	}
 
 	private function settings() {
@@ -195,7 +195,7 @@ class AttemptSafetyTest extends WP_UnitTestCase {
 
 	public function test_an_exception_ends_the_attempt_as_failed_and_is_rethrown() {
 		$id        = $this->upload();
-		$converter = new class( $this->variants, $this->writer, new CapabilityService(), $this->attachments ) extends ImageConverter {
+		$converter = new class( $this->variants, $this->writer, new CapabilityService(), $this->attachments, new FileOwnership( $this->variants ) ) extends ImageConverter {
 			public function convert( array $variant_row, OptimizationSettings $settings, $token ) {
 				throw new RuntimeException( 'converter blew up' );
 			}
@@ -226,7 +226,7 @@ class AttemptSafetyTest extends WP_UnitTestCase {
 			$this->assertTrue( $this->attachments->recover_dead( $id, $first_token ) );
 			$newer     = $this->attachments->claim( $id, AttachmentRepository::SOURCE_QUEUE );
 			$current   = $this->variants->get_for_attachment( $id )[0];
-			$other     = new ImageConverter( $this->variants, new AtomicImageWriter( new FileOwnership( $this->variants ) ), new CapabilityService(), $this->attachments );
+			$other     = new ImageConverter( $this->variants, new AtomicImageWriter( new FileOwnership( $this->variants ) ), new CapabilityService(), $this->attachments, new FileOwnership( $this->variants ) );
 			$published = $other->convert( $current, $this->settings(), $newer );
 			$this->assertTrue( $published->is_success(), wp_json_encode( $published->to_array() ) );
 		};
@@ -241,6 +241,89 @@ class AttemptSafetyTest extends WP_UnitTestCase {
 		$this->assertSame( array(), $this->leftovers( $id ), 'The late worker deleted its temporary file.' );
 		$this->assertSame( $newer, $this->attachments->get( $id )['attempt_token'], 'The late worker changed nothing on the attachment.' );
 		$this->assertNull( $this->attachments->get( $id )['publishing_at'] );
+	}
+
+	/**
+	 * A second attachment with the same source file, as duplicated media are.
+	 *
+	 * @param int $id Attachment to duplicate.
+	 * @return int
+	 */
+	private function duplicate( $id ) {
+		$duplicate = wp_insert_attachment(
+			array(
+				'post_mime_type' => 'image/jpeg',
+				'post_title'     => 'duplicate',
+				'post_status'    => 'inherit',
+			),
+			get_attached_file( $id )
+		);
+		update_post_meta( $duplicate, '_wp_attachment_metadata', wp_get_attachment_metadata( $id ) );
+
+		return $duplicate;
+	}
+
+	/**
+	 * Convert the first row of an attachment in an attempt of its own.
+	 *
+	 * @param int $id      Attachment ID.
+	 * @param int $quality WebP quality.
+	 */
+	private function convert_as_neighbour( $id, $quality = 80 ) {
+		$token  = $this->attachments->claim( $id, AttachmentRepository::SOURCE_QUEUE );
+		$other  = new ImageConverter( $this->variants, new AtomicImageWriter( new FileOwnership( $this->variants ) ), new CapabilityService(), $this->attachments, new FileOwnership( $this->variants ) );
+		$result = $other->convert( $this->variants->get_for_attachment( $id )[0], new OptimizationSettings( array( 'webp' ), array( 'webp' ), array( 'webp' => $quality ) ), $token );
+
+		$this->assertTrue( $result->is_success(), wp_json_encode( $result->to_array() ) );
+	}
+
+	public function test_a_neighbour_that_publishes_during_the_encode_is_taken_over() {
+		$id = $this->upload();
+		Plugin::get_instance()->planner->plan( $id );
+		$duplicate = $this->duplicate( $id );
+		Plugin::get_instance()->planner->plan( $duplicate );
+		$row   = $this->variants->get_for_attachment( $duplicate )[0];
+		$token = $this->attachments->claim( $duplicate, AttachmentRepository::SOURCE_QUEUE );
+		$inode = null;
+		$file  = null;
+
+		$this->writer->between = function () use ( $id, &$inode, &$file ) {
+			$this->convert_as_neighbour( $id );
+			$file  = wp_upload_dir()['basedir'] . '/' . $this->variants->get_for_attachment( $id )[0]['relative_path'];
+			$inode = fileinode( $file );
+		};
+
+		$result = $this->converter->convert( $row, $this->settings(), $token );
+
+		$this->assertTrue( $result->is_success(), wp_json_encode( $result->to_array() ) );
+		$mine   = $this->variants->get_for_attachment( $duplicate )[0];
+		$theirs = $this->variants->get_for_attachment( $id )[0];
+		$this->assertSame( VariantStatus::DONE, $mine['status'] );
+		$this->assertSame( array( $theirs['relative_path'], $theirs['file_hash'] ), array( $mine['relative_path'], $mine['file_hash'] ) );
+		clearstatcache();
+		$this->assertSame( $inode, fileinode( $file ), 'Nothing was published over the neighbour\'s file.' );
+		$this->assertSame( array(), $this->leftovers( $id ) );
+		$this->assertNull( $this->attachments->get( $duplicate )['publishing_at'] );
+	}
+
+	public function test_a_neighbour_that_publishes_another_quality_during_the_encode_is_replaced_and_updated() {
+		$id = $this->upload();
+		Plugin::get_instance()->planner->plan( $id );
+		$duplicate = $this->duplicate( $id );
+		Plugin::get_instance()->planner->plan( $duplicate );
+		$row   = $this->variants->get_for_attachment( $duplicate )[0];
+		$token = $this->attachments->claim( $duplicate, AttachmentRepository::SOURCE_QUEUE );
+
+		$this->writer->between = function () use ( $id ) {
+			$this->convert_as_neighbour( $id, 30 );
+		};
+
+		$result = $this->converter->convert( $row, $this->settings(), $token );
+
+		$this->assertTrue( $result->is_success(), wp_json_encode( $result->to_array() ) );
+		$theirs = $this->variants->get_for_attachment( $id )[0];
+		$this->assertSame( 80, $theirs['quality'] );
+		$this->assertSame( $this->served_hash( $theirs['relative_path'] ), $theirs['file_hash'] );
 	}
 
 	public function test_a_late_worker_ends_without_a_write_and_schedules_nothing() {

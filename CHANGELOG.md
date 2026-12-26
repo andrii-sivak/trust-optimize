@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Attachments that share one source file (duplicated media: WPML, Polylang) now share its variant files. The second one used to end `failed` / `target_exists_foreign` and was served without `<picture>`; it now takes over the existing variant without encoding it again, and re-encoding the shared file updates every attachment that has it. A normal bulk sync repairs existing sites.
 - Removing the variants of one of several attachments that share a variant file (duplicated media: WPML, Polylang) no longer leaves the others unable to prove the file is theirs: its recorded hash is passed to their rows before its own row goes.
 
 ## [1.1.0] - 2026-11-20

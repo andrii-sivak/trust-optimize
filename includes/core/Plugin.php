@@ -141,7 +141,7 @@ class Plugin {
 		$attachments  = new AttachmentRepository( $database, $variants );
 		$ownership    = new FileOwnership( $variants );
 		$diagnostics  = new ConversionDiagnostics( $settings );
-		$converter    = new ImageConverter( $variants, new AtomicImageWriter( $ownership ), $capabilities, $attachments, $diagnostics );
+		$converter    = new ImageConverter( $variants, new AtomicImageWriter( $ownership ), $capabilities, $attachments, $ownership, $diagnostics );
 		$jobs         = new BulkJobRepository( $database );
 		$eligibility  = new EligibilityQuery( $variants );
 		$progress     = new JobProgress( $attachments, $eligibility );
