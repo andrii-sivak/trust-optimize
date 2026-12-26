@@ -13,7 +13,8 @@ use TrustOptimize\Storage\VariantRepository;
  * Class SourceResolver
  *
  * Only an exact match of the source path counts, so an image can never be mistaken for
- * the attachment of a similarly named file (banner-1920x600.jpg vs banner.jpg).
+ * the attachment of a similarly named file (banner-1920x600.jpg vs banner.jpg). Attachments
+ * that share the source file (duplicated media) are interchangeable.
  */
 class SourceResolver {
 
@@ -51,7 +52,7 @@ class SourceResolver {
 	 * Attachment ID of an image URL.
 	 *
 	 * @param string $url Image URL.
-	 * @return int 0 when no single attachment has a variant generated from this file.
+	 * @return int Lowest ID with a servable variant of this file, else the lowest ID with a variant of it, else 0.
 	 */
 	public function attachment_id( $url ) {
 		$path = $this->urls->relative_path( $url );
@@ -65,8 +66,15 @@ class SourceResolver {
 			return (int) $cached;
 		}
 
-		$ids = array_unique( array_column( $this->variants->find_by_source_path( $path ), 'attachment_id' ) );
-		$id  = 1 === count( $ids ) ? (int) reset( $ids ) : 0;
+		$rows     = $this->variants->find_by_source_path( $path );
+		$servable = array_filter(
+			$rows,
+			static function ( $row ) {
+				return null !== VariantRepository::servable_path( $row );
+			}
+		);
+		$ids      = array_column( $servable ? $servable : $rows, 'attachment_id' );
+		$id       = $ids ? (int) min( $ids ) : 0;
 
 		wp_cache_set( $key, $id, VariantRepository::CACHE_GROUP, self::CACHE_TTL );
 
