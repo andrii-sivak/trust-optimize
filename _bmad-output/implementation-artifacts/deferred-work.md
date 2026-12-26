@@ -37,6 +37,3 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
   summary: After a source is replaced in place, a duplicate keeps serving its old variant until its own sync when the first attachment's new variant is `not_smaller`.
   evidence: Metadata hooks queue only the attachment that changed. Its row becomes `skipped`, the neighbour's row stays `done`, and `SourceResolver` prefers the neighbour. To be solved together with queueing the duplicates of an upload.
-- source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
-  summary: `tools/bin/composer phpcs` runs out of memory when a local `dist/` directory exists.
-  evidence: `dist` is ignored by git (165 MB here), but `phpcs.xml` scans `.` and does not exclude it. Reported by the implementer; the run on tracked files passes.
