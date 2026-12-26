@@ -28,3 +28,15 @@
 - source_spec: `_bmad-output/specs/spec-gh-9-stale-bulk-mutex/SPEC.md`
   summary: A bulk create whose job INSERT takes longer than `MUTEX_STALE_SECONDS` (60) can still replace a new owner's mutex. `write_mutex()` updates `trust_optimize_bulk_active` by option name only. The conditional delete in #9 does not close this start, and #9 does not make every concurrent start safe.
   evidence: Request A inserts the mutex with timestamp T and keeps that exact string. A's INSERT into the jobs table lasts longer than 60 seconds. Request B reads T, treats it as stale, deletes the row whose `option_value` is T, inserts its own timestamp, inserts job Jb, and `write_mutex` sets the option to Jb. A's INSERT then commits job Ja. A calls `write_mutex(Ja)`, which matches `option_name` only and replaces Jb with Ja. Ja and Jb are then both active. The option names Ja. `get_active_job()` returns the newest active row, which can be Jb, so the mutex and that read disagree. `finish(Jb)` does not clear the option, because the value is Ja. `finish(Ja)` clears it while Jb is still active. `create()` refuses a third job only because an active row still exists. A compare-and-set on `write_mutex` would not restore one active job: the job row is inserted before the write, so a write that matches nothing leaves Ja active with no lock. Closing the race means rolling that row back as well. #9 does not.
+
+## Deferred from: shared variant files (#58, 2026-12-26)
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
+  summary: When a worker dies after the rename and before its `done` write, and no other row of the path is `done`, no row has the hash of the new file. Every attachment that shares it then ends `target_exists_foreign`.
+  evidence: Existed before for a single attachment (`ImageConverter::convert_variant()`, documented in `readme.txt` under `release`). With duplicated media it affects all of them. `copy_file_data()` after the rename updates only `done` rows.
+- source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
+  summary: After a source is replaced in place, a duplicate keeps serving its old variant until its own sync when the first attachment's new variant is `not_smaller`.
+  evidence: Metadata hooks queue only the attachment that changed. Its row becomes `skipped`, the neighbour's row stays `done`, and `SourceResolver` prefers the neighbour. To be solved together with queueing the duplicates of an upload.
+- source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
+  summary: `tools/bin/composer phpcs` runs out of memory when a local `dist/` directory exists.
+  evidence: `dist` is ignored by git (165 MB here), but `phpcs.xml` scans `.` and does not exclude it. Reported by the implementer; the run on tracked files passes.

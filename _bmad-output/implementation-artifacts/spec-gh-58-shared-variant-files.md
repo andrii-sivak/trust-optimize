@@ -2,7 +2,7 @@
 title: 'Let duplicated media share one variant file (#58)'
 type: 'bugfix'
 created: '2026-12-26'
-status: 'in-progress'
+status: 'done'
 baseline_commit: '9b216e057f966f73d5fef437cda4520269fac321'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -72,12 +72,12 @@ A and B are attachments with one source. H1 and H2 are file hashes.
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `includes/storage/VariantRepository.php` -- lookup by path, file-data copy, saved bytes per file; tests in `VariantRepositoryTest`, `StatisticsTest`
-- [ ] `includes/files/FileOwnership.php` -- donor and confirmed-hash lookup; tests in `FileOwnershipTest`
-- [ ] `includes/service/ImageCleanupService.php` -- order and hand-over; tests in `ImageCleanupServiceTest`. Commit before the converter, so no commit has acceptance without safe deletion
-- [ ] `includes/features/optimization/ImageConverter.php`, `includes/core/Plugin.php` -- accept, replace, discard; tests in `ImageConverterTest`, and the encode-time cases in `AttemptSafetyTest` through `Interrupted_Writer::$between`
-- [ ] `includes/frontend/SourceResolver.php` -- tie-break; tests in `ImageDeliveryTest`
-- [ ] `CHANGELOG.md` -- `[Unreleased]` / Fixed, in the commit of each behavior change; say that a normal bulk sync repairs existing sites
+- [x] `includes/storage/VariantRepository.php` -- lookup by path, file-data copy, saved bytes per file; tests in `VariantRepositoryTest`, `StatisticsTest`
+- [x] `includes/files/FileOwnership.php` -- donor and confirmed-hash lookup; tests in `FileOwnershipTest`
+- [x] `includes/service/ImageCleanupService.php` -- order and hand-over; tests in `ImageCleanupServiceTest`. Commit before the converter, so no commit has acceptance without safe deletion
+- [x] `includes/features/optimization/ImageConverter.php`, `includes/core/Plugin.php` -- accept, replace, discard; tests in `ImageConverterTest`, and the encode-time cases in `AttemptSafetyTest` through `Interrupted_Writer::$between`
+- [x] `includes/frontend/SourceResolver.php` -- tie-break; tests in `ImageDeliveryTest`
+- [x] `CHANGELOG.md` -- `[Unreleased]` / Fixed, in the commit of each behavior change; say that a normal bulk sync repairs existing sites
 
 **Acceptance Criteria:**
 - Given two attachments with one source, when both are synced in either order, then both are `optimized`, each file was encoded once, and both render `<picture>`.
@@ -86,14 +86,48 @@ A and B are attachments with one source. H1 and H2 are file hashes.
 
 ## Implementation Notes
 
+- Commits: `c52f87b` (cleanup), `cacbbaa` (converter), `0f8e344` (delivery by URL), `a058319` (statistics), then the review fixes `c580861` and `38744e3`.
+- A database error in the owner lookup or in the hash copy keeps the file and the row as `delete_failed`. The spec named only the first write.
+- Paths are compared exactly in PHP, because the path columns ignore case and accents.
+- Checks on `38744e3`: phpcs on 52 tracked files; unit 8.0 and 8.5 (81 tests, 171 assertions each); integration 8.0 / WordPress 7.0 (561 tests, 2469 assertions, 11 skipped); integration 8.5 / latest (561 tests, 2478 assertions, 10 skipped); multisite group (10 tests, 72 assertions). The first integration runs failed 3 `SiteHealthTest` tests because of the known leaked action in the test database; they passed after it was deleted.
+- Eight deliberate breakages (exact paths, own hash, database error, order of deletion, hash on discard, log reason, copy before the own write, grouping) each failed at least one test.
+- Not run: the check on the local site copy.
+
 ## Spec Change Log
 
 ## Review Triage Log
 
+| Reviewer | Finding | Verdict | Route | Evidence |
+|---|---|---|---|---|
+| Blind, Edge x4 (writer/cleanup, saved bytes, resolver, removed exact match) | `find_by_path()`, `find_by_source_path()`, `GROUP BY relative_path` ignore case and accents | high | patch | Path columns are `utf8mb4_unicode_520_ci`; the removed code compared in PHP. `Photo.jpg.webp` and `photo.jpg.webp` get each other's hash, block deletion and are summed as one file. |
+| Edge x2 (trigger, claim) | `confirmed_hash()` skips the own row's current hash | medium | patch | A cleanup hands its hash to the row that reserved the path; the running attempt ignores it, fails `target_exists_foreign` and releases the path. The file is then confirmed by no row. |
+| Edge | `not_smaller` clears a hash handed over during the encode | medium | patch | `confirmed_hash()` runs after the transition that sets `file_hash` to NULL, so the old file stays without an owner. |
+| Blind, Edge | A failed hash hand-over is ignored | medium | patch | `copy_file_data()` returns nothing, and `remove()` then deletes the row that held the hash. |
+| Blind, Verification | Owner lookup treats a database error as no owners | medium | patch | `wpdb::get_results()` gives an empty array on an error, so a file that a neighbour serves is deleted. The old lookup had the same weakness; the new one decides about the unlink. |
+| Edge | Unreadable file matches an empty stored hash | low | patch | `hash_file()` false becomes `''`, which equals a stored `''`. One-line correction. |
+| Blind | Second status write in `remove()` is redundant | low | patch | `delete_failed` is the only failure `remove_file()` returns, and the row already has it when it left `done`. |
+| Blind, Verification | Operator texts about an unfinished publication | low | patch | A `done` neighbour now describes the new file, so the next conversion may accept it. Wording only. |
+| Verification | Hash hand-over on the converter's discard is not observed | medium | patch | Passing null instead of the hash keeps all tests green. |
+| Verification | Neighbours updated before the own `done` write is not observed | medium | patch | Moving the copy below the own write keeps all tests green. |
+| Verification | Reserve first, then look for a donor is not observed | medium | patch | The race test writes the reservation itself. |
+| Blind, Verification | `shared_file` in the diagnostics log has no test | medium | patch | Deleting the assignment keeps all tests green. The discarded file's `output_bytes` in the late case is logged for `not_smaller` too and stays. |
+| Blind, Edge | Copy by id without compare-and-set | low | rejected | Needs another publication within the few statements between hashing and the UPDATE. The approved scope has no path lock and accepts an older hash; a check on the values read does not close the window. |
+| Edge x2 | Two attachments publish one path at the same moment | low | rejected | Accepted in the frozen block: no path lock. |
+| Edge | Donor republished between lookup and acceptance | low | rejected | Same window. The row keeps the old quality, so the next sync plans it again. |
+| Edge | Two owners deleted at the same moment | low | rejected | Existed before; listed under accepted limits. |
+| Edge | Death after the rename while neighbours are not `done` | medium | defer | Existed before for a single attachment, and is documented in `readme.txt`. The approved rule copies data to `done` rows only. |
+| Edge | Replaced source with the same byte size | low | rejected | Existing staleness rule: planning compares the source size and would not plan such a row either. |
+| Blind | Replaced source, own result `not_smaller`, neighbour still `done` | medium | defer | The neighbour serves its old variant until its own sync, because nothing plans the duplicates of a changed attachment. Belongs to queueing duplicates. |
+| Blind, Edge | Tie-break ignores missing sizes and formats | low | rejected | The owner approved the lowest ID with a servable row. Rows of duplicates are equal after a sync. |
+| Blind | Resolver cache can name a deleted attachment for 300 s | low | rejected | Existing cache time; the original image is shown meanwhile. |
+| Blind | The same file is hashed several times | low | rejected | True, but variant files are small next to one encode, and each check must see the current file. |
+| Blind | `accept()` reports a database error as `row_gone` | low | rejected | The frozen matrix asks for `row_gone` when the own write did not land. |
+| Blind | Spec checkboxes and notes not filled | false | rejected | Bookkeeping of this workflow, done at the end of the review. |
+
 ## Design Notes
 
 Accepted limits:
-- Two workers that publish one path at the same moment can leave an older hash on a row. Planning does not notice it. At worst a file stays on disk (#11).
+- Two workers that publish one path at the same moment can leave an older hash on a row. Planning does not notice it. The file stays on disk (#11), and a later re-encode can end `target_exists_foreign`.
 - Two attachments deleted at the same moment can each see the other as owner and leave the file. This happens today too.
 - A worker that dies after the rename leaves its own row unfinished, but the copied hashes on `done` neighbours let the next attempt accept the file.
 
