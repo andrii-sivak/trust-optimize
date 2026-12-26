@@ -37,3 +37,6 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
   summary: After a source is replaced in place, a duplicate keeps serving its old variant until its own sync when the first attachment's new variant is `not_smaller`.
   evidence: Metadata hooks queue only the attachment that changed. Its row becomes `skipped`, the neighbour's row stays `done`, and `SourceResolver` prefers the neighbour. To be solved together with queueing the duplicates of an upload.
+- source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
+  summary: A bulk sync does not let an attachment with exhausted attempts accept the finished files of a duplicate, although accepting needs no encoding.
+  evidence: `VariantPlanner` does not reset failed rows when attempts reach `MAX_ATTEMPTS`. On a real library of 1818 attachments, attachment 301 stayed `max_attempts` after the bulk sync while its duplicate 997 was fully `done`; `wp trust-optimize sync-attachment 301` then accepted all its files at once.
