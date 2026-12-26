@@ -225,8 +225,8 @@ class ImageCleanupService {
 				);
 
 				// A row whose file could not be deleted stays, so that the file is not forgotten.
-				if ( $delete_rows ) {
-					$this->variants->transition( $row['id'], $left_done ? VariantStatus::FAILED : $row['status'], VariantStatus::FAILED, array( 'reason' => $outcome['reason'] ) );
+				if ( $delete_rows && ! $left_done ) {
+					$this->variants->transition( $row['id'], $row['status'], VariantStatus::FAILED, array( 'reason' => $outcome['reason'] ) );
 				}
 				continue;
 			}
@@ -312,7 +312,17 @@ class ImageCleanupService {
 		$confirmed = ! empty( $hash ) && hash_file( 'sha256', $path ) === $hash;
 
 		// Duplicated media (WPML, Polylang) share one source and so one variant file: the last owner deletes it.
-		if ( $this->ownership->leave_to_other_rows( $relative_path, $confirmed ? $hash : null, $attachment_id ) ) {
+		$shared = $this->ownership->leave_to_other_rows( $relative_path, $confirmed ? $hash : null, $attachment_id );
+
+		// Unknown owners, or a hash that did not reach them: the file and the row stay for a later cleanup.
+		if ( null === $shared ) {
+			return array(
+				'status' => 'failed',
+				'reason' => 'delete_failed',
+			);
+		}
+
+		if ( $shared ) {
 			return array(
 				'status' => 'skipped',
 				'reason' => 'shared_file',

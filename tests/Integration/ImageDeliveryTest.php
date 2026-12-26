@@ -155,6 +155,25 @@ class ImageDeliveryTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( '<picture>', apply_filters( 'the_content', '<img src="' . $url . '" alt="x">' ) );
 	}
 
+	public function test_the_url_resolver_matches_the_case_of_the_file_name() {
+		$variants = new TrustOptimize\Storage\VariantRepository( new TrustOptimize\Database\DatabaseManager() );
+		$resolver = new TrustOptimize\Frontend\SourceResolver( $variants, new TrustOptimize\Frontend\UploadsUrl() );
+		foreach ( array( 3010 => 'Photo', 3011 => 'photo' ) as $attachment_id => $name ) {
+			$variants->upsert(
+				array(
+					'attachment_id'        => $attachment_id,
+					'size_name'            => 'original',
+					'format'               => 'webp',
+					'status'               => VariantStatus::DONE,
+					'source_relative_path' => "resolver-case/{$name}.jpg",
+					'relative_path'        => "resolver-case/{$name}.jpg.webp",
+				)
+			);
+		}
+
+		$this->assertSame( 3011, $resolver->attachment_id( wp_upload_dir()['baseurl'] . '/resolver-case/photo.jpg' ) );
+	}
+
 	public function test_a_size_suffix_in_the_name_does_not_make_the_image_another_attachment() {
 		$dir = get_temp_dir();
 		copy( DIR_TESTDATA . '/images/canola.jpg', $dir . 'banner.jpg' );

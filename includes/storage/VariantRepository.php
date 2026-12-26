@@ -300,7 +300,7 @@ class VariantRepository {
 	 * Variants generated from a given source file.
 	 *
 	 * @param string $source_relative_path Source path relative to uploads.
-	 * @return array[]
+	 * @return array[] Rows whose source path is exactly this one.
 	 */
 	public function find_by_source_path( $source_relative_path ) {
 		global $wpdb;
@@ -310,7 +310,7 @@ class VariantRepository {
 			ARRAY_A
 		);
 
-		return array_map( array( $this, 'normalize' ), (array) $rows );
+		return $this->exact_rows( (array) $rows, 'source_relative_path', $source_relative_path );
 	}
 
 	/**
@@ -333,7 +333,7 @@ class VariantRepository {
 	 * Not cached: the answer decides what happens to a file, so it must be current.
 	 *
 	 * @param string $relative_path Path relative to uploads.
-	 * @return array[] Rows ordered by id.
+	 * @return array[]|null Rows ordered by id, null on a database error.
 	 */
 	public function find_by_path( $relative_path ) {
 		global $wpdb;
@@ -343,7 +343,7 @@ class VariantRepository {
 			ARRAY_A
 		);
 
-		return array_map( array( $this, 'normalize' ), (array) $rows );
+		return '' === $wpdb->last_error ? $this->exact_rows( (array) $rows, 'relative_path', $relative_path ) : null;
 	}
 
 	/**
@@ -353,6 +353,7 @@ class VariantRepository {
 	 *
 	 * @param array[] $rows Rows to change.
 	 * @param array   $data Values of FILE_COLUMNS; other keys are ignored.
+	 * @return bool False on a database error.
 	 */
 	public function copy_file_data( array $rows, array $data ) {
 		global $wpdb;
@@ -360,7 +361,7 @@ class VariantRepository {
 		$data = array_intersect_key( $data, array_flip( self::FILE_COLUMNS ) );
 
 		if ( ! $rows || ! $data ) {
-			return;
+			return true;
 		}
 
 		$sets = array();
@@ -377,11 +378,13 @@ class VariantRepository {
 		$in  = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
 
 		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Column names are whitelisted by self::FILE_COLUMNS, every value is a bound placeholder.
-		$wpdb->query( $wpdb->prepare( 'UPDATE %i SET ' . implode( ', ', $sets ) . " WHERE id IN ({$in})", array_merge( $args, $ids ) ) );
+		$changed = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET ' . implode( ', ', $sets ) . " WHERE id IN ({$in})", array_merge( $args, $ids ) ) );
 
 		foreach ( array_unique( array_column( $rows, 'attachment_id' ) ) as $attachment_id ) {
 			$this->invalidate( $attachment_id );
 		}
+
+		return false !== $changed;
 	}
 
 	/**
@@ -525,7 +528,7 @@ class VariantRepository {
 
 		return (int) $wpdb->get_var(
 			$wpdb->prepare(
-				'SELECT COALESCE( SUM( files.saved ), 0 ) FROM ( SELECT MAX( CASE WHEN source_file_size > file_size THEN source_file_size - file_size ELSE 0 END ) AS saved FROM %i WHERE status = %s AND format = %s GROUP BY relative_path ) AS files',
+				'SELECT COALESCE( SUM( files.saved ), 0 ) FROM ( SELECT MAX( CASE WHEN source_file_size > file_size THEN source_file_size - file_size ELSE 0 END ) AS saved FROM %i WHERE status = %s AND format = %s GROUP BY CAST( relative_path AS BINARY ) ) AS files',
 				$this->table(),
 				VariantStatus::DONE,
 				$format
@@ -608,6 +611,28 @@ class VariantRepository {
 		}
 
 		return array( '%s', (string) $value );
+	}
+
+	/**
+	 * Keep the rows whose path is strictly the given one.
+	 *
+	 * The path columns compare without case and accents, while the file system tells such files apart.
+	 *
+	 * @param array[] $rows   Database rows.
+	 * @param string  $column Path column.
+	 * @param string  $path   Path the query asked for.
+	 * @return array[] Normalized rows.
+	 */
+	private function exact_rows( array $rows, $column, $path ) {
+		$exact = array();
+
+		foreach ( $rows as $row ) {
+			if ( (string) $path === $row[ $column ] ) {
+				$exact[] = $this->normalize( $row );
+			}
+		}
+
+		return $exact;
 	}
 
 	/**

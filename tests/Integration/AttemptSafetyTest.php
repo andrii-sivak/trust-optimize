@@ -326,6 +326,40 @@ class AttemptSafetyTest extends WP_UnitTestCase {
 		$this->assertSame( $this->served_hash( $theirs['relative_path'] ), $theirs['file_hash'] );
 	}
 
+	public function test_neighbours_can_confirm_a_replaced_file_when_the_own_done_write_fails() {
+		$id = $this->upload();
+		Plugin::get_instance()->planner->plan( $id );
+		$duplicate = $this->duplicate( $id );
+		Plugin::get_instance()->planner->plan( $duplicate );
+		$this->convert_as_neighbour( $id );
+		$this->convert_as_neighbour( $duplicate );
+		$this->attachments->finish( $duplicate, $this->attachments->get( $duplicate )['attempt_token'], AttachmentState::NONE );
+		$row = $this->variants->get_for_attachment( $duplicate )[0];
+		$this->variants->transition( $row['id'], VariantStatus::DONE, VariantStatus::PENDING );
+		$token    = $this->attachments->claim( $duplicate, AttachmentRepository::SOURCE_QUEUE );
+		$settings = new OptimizationSettings( array( 'webp' ), array( 'webp' ), array( 'webp' => 30 ) );
+
+		$stop = $this->break_queries( "status = 'done'" );
+		try {
+			$result = $this->converter->convert( $this->variants->get_for_attachment( $duplicate )[0], $settings, $token );
+		} finally {
+			$stop();
+		}
+
+		$this->assertSame( 'publish_incomplete', $result->get_message() );
+		$neighbour = $this->variants->get_for_attachment( $id )[0];
+		$this->assertSame( $this->served_hash( $neighbour['relative_path'] ), $neighbour['file_hash'] );
+
+		$this->attachments->release_lease( $duplicate, $token );
+		$this->attachments->finish( $duplicate, $token, AttachmentState::NONE );
+		$this->variants->transition( $row['id'], VariantStatus::PROCESSING, VariantStatus::PENDING );
+		$token  = $this->attachments->claim( $duplicate, AttachmentRepository::SOURCE_QUEUE );
+		$result = $this->converter->convert( $this->variants->get_for_attachment( $duplicate )[0], $settings, $token );
+
+		$this->assertTrue( $result->is_success(), wp_json_encode( $result->to_array() ) );
+		$this->assertSame( VariantStatus::DONE, $this->variants->get_for_attachment( $duplicate )[0]['status'] );
+	}
+
 	public function test_a_late_worker_ends_without_a_write_and_schedules_nothing() {
 		$id    = $this->upload();
 		$token = $this->attachments->claim( $id, AttachmentRepository::SOURCE_QUEUE );

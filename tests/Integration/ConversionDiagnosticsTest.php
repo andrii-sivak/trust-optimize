@@ -1020,4 +1020,24 @@ class ConversionDiagnosticsTest extends WP_UnitTestCase {
 
 		return ob_get_clean();
 	}
+
+	public function test_a_variant_taken_over_is_logged_as_shared_without_a_start() {
+		$converter = $this->converter( $this->counting_writer() );
+		$this->assertTrue( $this->convert_row( $converter, $this->pending_jpeg( 'shared.jpg', 960 ) )->is_success() );
+		$this->variants->upsert(
+			array(
+				'attachment_id'        => 961,
+				'size_name'            => 'original',
+				'format'               => 'webp',
+				'source_relative_path' => $this->relative_dir . '/shared.jpg',
+			)
+		);
+
+		$this->assertTrue( $this->convert_row( $converter, $this->variants->get_for_attachment( 961 )[0] )->is_success() );
+
+		$results = $this->events_of( 'variant_result' );
+		$last    = end( $results );
+		$this->assertSame( array( 961, 'done', 'shared_file' ), array( $last['attachment_id'], $last['status'], $last['reason'] ) );
+		$this->assertSame( array( 960 ), array_column( $this->events_of( 'variant_start' ), 'attachment_id' ) );
+	}
 }

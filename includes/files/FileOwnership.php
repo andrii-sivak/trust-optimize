@@ -40,8 +40,9 @@ class FileOwnership {
 	/**
 	 * Hash of the file at a path, when a variant row recorded that very content.
 	 *
-	 * The row that is converting counts with the hash it had for this path before the attempt; any
-	 * other row with the path counts too, because duplicated media share the file.
+	 * The row that is converting counts with the hash it had for this path before the attempt; every
+	 * row with the path counts too, with its current hash: duplicated media share the file, and a
+	 * cleanup may have handed the hash to this row meanwhile.
 	 *
 	 * @param array  $variant_row   Row that wants to replace or delete the file, as read before the attempt.
 	 * @param string $relative_path Path relative to uploads.
@@ -58,8 +59,8 @@ class FileOwnership {
 			return $hash;
 		}
 
-		foreach ( $this->variants->find_by_path( $relative_path ) as $row ) {
-			if ( (int) $variant_row['id'] !== $row['id'] && $row['file_hash'] === $hash ) {
+		foreach ( (array) $this->variants->find_by_path( $relative_path ) as $row ) {
+			if ( $row['file_hash'] === $hash ) {
 				return $hash;
 			}
 		}
@@ -83,7 +84,7 @@ class FileOwnership {
 			return null;
 		}
 
-		foreach ( $this->variants->find_by_path( $relative_path ) as $row ) {
+		foreach ( (array) $this->variants->find_by_path( $relative_path ) as $row ) {
 			if ( (int) $variant_row['attachment_id'] !== $row['attachment_id']
 				&& VariantStatus::DONE === $row['status']
 				&& $variant_row['source_relative_path'] === $row['source_relative_path']
@@ -107,11 +108,17 @@ class FileOwnership {
 	 * @param string      $relative_path        Path relative to uploads.
 	 * @param string|null $hash                 Confirmed hash of the file, null when the caller cannot confirm it.
 	 * @param int         $except_attachment_id Attachment that gives the file up, 0 to consider all rows.
-	 * @return bool Whether such rows exist, so the file stays.
+	 * @return bool|null Whether such rows exist, so the file stays; null on a database error, when the file must stay too.
 	 */
 	public function leave_to_other_rows( $relative_path, $hash, $except_attachment_id = 0 ) {
+		$rows = $this->variants->find_by_path( $relative_path );
+
+		if ( null === $rows ) {
+			return null;
+		}
+
 		$others = array_filter(
-			$this->variants->find_by_path( $relative_path ),
+			$rows,
 			static function ( $row ) use ( $except_attachment_id ) {
 				return (int) $except_attachment_id !== $row['attachment_id'];
 			}
@@ -121,8 +128,8 @@ class FileOwnership {
 			return false;
 		}
 
-		if ( ! empty( $hash ) ) {
-			$this->variants->copy_file_data( $others, array( 'file_hash' => $hash ) );
+		if ( ! empty( $hash ) && ! $this->variants->copy_file_data( $others, array( 'file_hash' => $hash ) ) ) {
+			return null;
 		}
 
 		return true;
@@ -156,11 +163,13 @@ class FileOwnership {
 	 * SHA-256 of a file in uploads.
 	 *
 	 * @param string $relative_path Path relative to uploads.
-	 * @return string|null Null when there is no such file.
+	 * @return string|null Null when there is no such file or it cannot be read.
 	 */
 	private function file_hash( $relative_path ) {
 		$path = UploadsPath::absolute( $relative_path );
 
-		return null !== $path && is_file( $path ) ? (string) hash_file( 'sha256', $path ) : null;
+		$hash = null !== $path && is_file( $path ) ? hash_file( 'sha256', $path ) : false;
+
+		return false === $hash ? null : $hash;
 	}
 }

@@ -498,4 +498,50 @@ class ImageCleanupServiceTest extends WP_UnitTestCase {
 		$this->assertTrue( $second['done'] );
 		$this->assertFileDoesNotExist( $this->dir . '/h2.jpg.webp' );
 	}
+
+	public function test_names_that_differ_only_in_case_are_different_files() {
+		$this->variant( 1060, 'Case.jpg.webp', 'webp', 'upper bytes' );
+		$this->variant( 1061, 'case.jpg.webp', 'webp', 'lower bytes' );
+
+		$this->cleanup->cleanup_attachment( 1060 );
+
+		$this->assertFileDoesNotExist( $this->dir . '/Case.jpg.webp' );
+		$this->assertFileExists( $this->dir . '/case.jpg.webp' );
+		$this->assertSame( hash( 'sha256', 'lower bytes' ), $this->variants->get_for_attachment( 1061 )[0]['file_hash'] );
+	}
+
+	public static function broken_query_provider() {
+		return array(
+			'owner lookup' => array( 'WHERE relative_path = ' ),
+			'hash copy'    => array( 'SET file_hash = ' ),
+		);
+	}
+
+	/**
+	 * @dataProvider broken_query_provider
+	 */
+	public function test_a_database_error_while_handing_a_shared_file_over_keeps_the_file_and_the_row( $needle ) {
+		global $wpdb;
+
+		$this->variant( 1062, 'broken.jpg.webp' );
+		$this->variant( 1063, 'broken.jpg.webp' );
+		$break = static function ( $query ) use ( $needle ) {
+			return false !== strpos( $query, $needle ) ? 'SELECT * FROM trust_optimize_no_such_table' : $query;
+		};
+		add_filter( 'query', $break );
+		$wpdb->suppress_errors( true );
+
+		try {
+			$result = $this->cleanup->cleanup_attachment( 1062 );
+		} finally {
+			remove_filter( 'query', $break );
+			$wpdb->suppress_errors( false );
+		}
+
+		$this->assertTrue( $result->is_failed() );
+		$this->assertSame( 'delete_failed', $result->get_errors()[0]['reason'] );
+		$this->assertFileExists( $this->dir . '/broken.jpg.webp' );
+		$row = $this->variants->get_for_attachment( 1062 )[0];
+		$this->assertSame( array( VariantStatus::FAILED, 'delete_failed' ), array( $row['status'], $row['reason'] ) );
+	}
 }

@@ -264,6 +264,9 @@ class ImageConverter {
 		}
 
 		if ( $file_size >= $source_size ) {
+			// Asked first: the transition clears this row's hash, which may be the only record of the previous file.
+			$confirmed = $this->ownership->confirmed_hash( $variant_row, $target_relative );
+
 			$skipped = $this->variants->transition(
 				$id,
 				VariantStatus::PROCESSING,
@@ -279,8 +282,6 @@ class ImageConverter {
 				$token
 			);
 			wp_delete_file( $saved['path'] );
-
-			$confirmed = $skipped ? $this->ownership->confirmed_hash( $variant_row, $target_relative ) : null;
 
 			if ( ! $skipped || ! $this->writer->owns_target( $target_path, $confirmed ) ) {
 				return OptimizeResult::skipped( $skipped ? 'not_smaller' : 'row_gone' );
@@ -340,7 +341,7 @@ class ImageConverter {
 		// before the own row finishes, so that they confirm the new file even if this worker dies here.
 		$this->variants->copy_file_data(
 			array_filter(
-				$this->variants->find_by_path( $target_relative ),
+				(array) $this->variants->find_by_path( $target_relative ),
 				static function ( $row ) use ( $id ) {
 					return $row['id'] !== $id && VariantStatus::DONE === $row['status'];
 				}
@@ -440,7 +441,7 @@ class ImageConverter {
 	 * @param string $hash          Confirmed hash of the file, passed on to the rows that keep it.
 	 */
 	private function discard_unowned_file( $path, $relative_path, $hash ) {
-		if ( ! $this->ownership->leave_to_other_rows( $relative_path, $hash ) ) {
+		if ( false === $this->ownership->leave_to_other_rows( $relative_path, $hash ) ) {
 			wp_delete_file( $path );
 		}
 	}

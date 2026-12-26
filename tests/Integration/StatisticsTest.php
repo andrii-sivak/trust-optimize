@@ -106,6 +106,13 @@ class StatisticsTest extends WP_UnitTestCase {
 		$this->assertSame( 600, $this->variants->sum_saved_bytes( 'webp' ) );
 	}
 
+	public function test_files_that_differ_only_in_case_are_each_saved() {
+		$this->variant( $this->image(), 'Case', 'webp', 1000, 400 );
+		$this->variant( $this->image(), 'case', 'webp', 1000, 400 );
+
+		$this->assertSame( 1200, $this->variants->sum_saved_bytes( 'webp' ) );
+	}
+
 	public function test_the_numbers_are_cached_until_a_task_finishes_or_settings_change() {
 		$attachment = $this->fixture();
 		$this->assertSame( 1, $this->statistics->get()['optimized'] );
