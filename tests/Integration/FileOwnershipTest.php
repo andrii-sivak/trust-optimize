@@ -85,6 +85,31 @@ class FileOwnershipTest extends WP_UnitTestCase {
 		$this->assertFalse( $this->ownership->is_attachment_file( 'ownership/photo.jpg.webp', $id ), 'The attachment itself is excluded.' );
 	}
 
+	/**
+	 * An empty query fails without an error message, as a lost connection does.
+	 *
+	 * @testWith ["SELECT 1 FROM trust_optimize_no_such_table"]
+	 *           [""]
+	 *
+	 * @param string $broken What runs instead of the lookup.
+	 */
+	public function test_a_file_counts_as_an_original_when_the_lookup_fails( $broken ) {
+		global $wpdb;
+
+		$break = static function ( $query ) use ( $broken ) {
+			return false !== strpos( $query, '_wp_attached_file' ) ? $broken : $query;
+		};
+		add_filter( 'query', $break );
+		$wpdb->suppress_errors( true );
+
+		try {
+			$this->assertTrue( $this->ownership->is_attachment_file( 'ownership/photo.jpg.webp' ) );
+		} finally {
+			remove_filter( 'query', $break );
+			$wpdb->suppress_errors( false );
+		}
+	}
+
 	public function test_the_file_of_several_attachments_belongs_to_the_others_when_one_is_excluded() {
 		$first  = self::factory()->post->create(
 			array(

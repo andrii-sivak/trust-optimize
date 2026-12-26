@@ -1048,6 +1048,41 @@ class ImageConverterTest extends WP_UnitTestCase {
 		$this->assertSame( hash_file( 'sha256', $this->dir . '/photo.jpg.webp' ), $this->variants->get_for_attachment( 950 )[0]['file_hash'] );
 	}
 
+	public function test_a_hash_handed_over_during_an_encode_that_fails_still_confirms_the_file() {
+		$row = $this->source( 'photo.jpg', 'jpg', 950 );
+		file_put_contents( $this->dir . '/photo.jpg.webp', 'previous variant' );
+		$this->neighbour( 'photo.jpg', array( 'file_hash' => hash( 'sha256', 'previous variant' ) ) );
+		$clean_up  = function () {
+			$this->clean_up_the_neighbour();
+		};
+		$writer    = new class( new FileOwnership( $this->variants ), $clean_up ) extends AtomicImageWriter {
+			private $before_failure;
+
+			public function __construct( FileOwnership $ownership, callable $before_failure ) {
+				parent::__construct( $ownership );
+				$this->before_failure = $before_failure;
+			}
+
+			public function write_temporary( WP_Image_Editor $editor, $target_path, $mime ) {
+				( $this->before_failure )();
+
+				return new WP_Error( 'save_failed', 'The encoder gave up.' );
+			}
+		};
+		$converter = new ImageConverter( $this->variants, $writer, $this->capabilities, $this->attachments, new FileOwnership( $this->variants ) );
+
+		$this->assertTrue( $this->convert_row( $converter, $row, $this->settings() )->is_failed() );
+
+		$failed = $this->variants->get_for_attachment( 950 )[0];
+		$this->assertSame( VariantStatus::FAILED, $failed['status'] );
+		$this->assertSame( $this->relative_dir . '/photo.jpg.webp', $failed['relative_path'], 'The path goes with the hash that was handed over.' );
+
+		$this->variants->transition( $failed['id'], VariantStatus::FAILED, VariantStatus::PENDING );
+		$result = $this->convert_row( $this->converter, $this->variants->get_for_attachment( 950 )[0], $this->settings() );
+
+		$this->assertTrue( $result->is_success(), wp_json_encode( $result->to_array() ) );
+	}
+
 	public function test_a_hash_handed_over_during_the_encode_of_a_variant_that_is_not_smaller_removes_the_old_file() {
 		file_put_contents( $this->dir . '/noise.jpg.webp', 'previous variant' );
 		$row = $this->noisy_source( 'noise.jpg', 950 );

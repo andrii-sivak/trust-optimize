@@ -159,7 +159,7 @@ class ImageConverter {
 		// The row claims its target path before anything is written, so the file this run is about to
 		// create is attributed to the row. A file that no row owns is not ours to claim; the writer refuses it.
 		$reserve = null !== $target_path && ( ! file_exists( $target_path ) || $this->variants->owns( $target_relative ) );
-		$claimed = $reserve && empty( $variant_row['relative_path'] );
+		$claimed = $reserve && empty( $variant_row['relative_path'] ) ? $target_relative : null;
 
 		if ( ! $this->variants->transition( $id, VariantStatus::PENDING, VariantStatus::PROCESSING, $reserve ? array( 'relative_path' => $target_relative ) : array(), $token ) ) {
 			return OptimizeResult::skipped( 'not_pending' );
@@ -447,21 +447,41 @@ class ImageConverter {
 	}
 
 	/**
+	 * Whether a row that reserved its path has a hash for it by now.
+	 *
+	 * A cleanup of the attachment that shared the file leaves its hash here. This row may then be the only one
+	 * that can prove the file is ours, so it must not give the path up.
+	 *
+	 * @param int    $id            Variant row id.
+	 * @param string $relative_path Reserved path relative to uploads.
+	 * @return bool
+	 */
+	private function received_hash( $id, $relative_path ) {
+		foreach ( (array) $this->variants->find_by_path( $relative_path ) as $row ) {
+			if ( (int) $id === $row['id'] ) {
+				return ! empty( $row['file_hash'] );
+			}
+		}
+
+		return false;
+	}
+
+	/**
 	 * Mark a variant failed.
 	 *
-	 * @param int      $id            Variant row id.
-	 * @param string   $token         Token of the attempt.
-	 * @param string   $reason        Machine-readable reason.
-	 * @param string   $message       Human-readable detail.
-	 * @param bool     $release       Whether to give up the path this run reserved for a row that had none.
-	 * @param int|null $source_size   Size of the source file when it was measured, so a changed source is recognised later.
-	 * @param int|null $lease_holder  Attachment ID whose publication lease this run holds and gives up now.
+	 * @param int         $id           Variant row id.
+	 * @param string      $token        Token of the attempt.
+	 * @param string      $reason       Machine-readable reason.
+	 * @param string      $message      Human-readable detail.
+	 * @param string|null $claimed      Path this run reserved for a row that had none; given up unless a hash came with it.
+	 * @param int|null    $source_size  Size of the source file when it was measured, so a changed source is recognised later.
+	 * @param int|null    $lease_holder Attachment ID whose publication lease this run holds and gives up now.
 	 * @return OptimizeResult
 	 */
-	private function fail( $id, $token, $reason, $message, $release = false, $source_size = null, $lease_holder = null ) {
+	private function fail( $id, $token, $reason, $message, $claimed = null, $source_size = null, $lease_holder = null ) {
 		$fields = array( 'reason' => $reason );
 
-		if ( $release ) {
+		if ( null !== $claimed && ! $this->received_hash( $id, $claimed ) ) {
 			$fields['relative_path'] = null;
 		}
 

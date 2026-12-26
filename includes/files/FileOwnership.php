@@ -138,6 +138,8 @@ class FileOwnership {
 	/**
 	 * Whether the file is the original of an attachment, other than the given one.
 	 *
+	 * A failed lookup counts as yes: callers delete or replace the file on a no.
+	 *
 	 * @param string $relative_path       Path relative to uploads.
 	 * @param int    $except_attachment_id Attachment to ignore, 0 to consider all.
 	 * @return bool
@@ -150,7 +152,7 @@ class FileOwnership {
 		}
 
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Exact lookup of a core meta key; the answer must be current.
-		return (bool) $wpdb->get_var(
+		return 0 !== $wpdb->query(
 			$wpdb->prepare(
 				"SELECT 1 FROM {$wpdb->postmeta} WHERE meta_key = '_wp_attached_file' AND meta_value = %s AND post_id <> %d LIMIT 1",
 				$relative_path,

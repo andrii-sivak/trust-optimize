@@ -338,12 +338,12 @@ class VariantRepository {
 	public function find_by_path( $relative_path ) {
 		global $wpdb;
 
-		$rows = $wpdb->get_results(
-			$wpdb->prepare( 'SELECT * FROM %i WHERE relative_path = %s ORDER BY id', $this->table(), $relative_path ),
-			ARRAY_A
-		);
+		// get_results() returns an empty list after an error, and a lost connection leaves no last_error either.
+		if ( false === $wpdb->query( $wpdb->prepare( 'SELECT * FROM %i WHERE relative_path = %s ORDER BY id', $this->table(), $relative_path ) ) ) {
+			return null;
+		}
 
-		return '' === $wpdb->last_error ? $this->exact_rows( (array) $rows, 'relative_path', $relative_path ) : null;
+		return $this->exact_rows( array_map( 'get_object_vars', $wpdb->last_result ), 'relative_path', $relative_path );
 	}
 
 	/**

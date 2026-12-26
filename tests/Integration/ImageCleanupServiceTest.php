@@ -514,19 +514,23 @@ class ImageCleanupServiceTest extends WP_UnitTestCase {
 		return array(
 			'owner lookup' => array( 'WHERE relative_path = ' ),
 			'hash copy'    => array( 'SET file_hash = ' ),
+			'lost server'  => array( 'WHERE relative_path = ', '' ),
 		);
 	}
 
 	/**
 	 * @dataProvider broken_query_provider
+	 *
+	 * @param string $needle Part of the query that breaks.
+	 * @param string $broken What runs instead; an empty query fails without an error message, as a lost connection does.
 	 */
-	public function test_a_database_error_while_handing_a_shared_file_over_keeps_the_file_and_the_row( $needle ) {
+	public function test_a_database_error_while_handing_a_shared_file_over_keeps_the_file_and_the_row( $needle, $broken = 'SELECT * FROM trust_optimize_no_such_table' ) {
 		global $wpdb;
 
 		$this->variant( 1062, 'broken.jpg.webp' );
 		$this->variant( 1063, 'broken.jpg.webp' );
-		$break = static function ( $query ) use ( $needle ) {
-			return false !== strpos( $query, $needle ) ? 'SELECT * FROM trust_optimize_no_such_table' : $query;
+		$break = static function ( $query ) use ( $needle, $broken ) {
+			return false !== strpos( $query, $needle ) ? $broken : $query;
 		};
 		add_filter( 'query', $break );
 		$wpdb->suppress_errors( true );
