@@ -512,6 +512,8 @@ class VariantRepository {
 	/**
 	 * Bytes saved by the finished variants of one format: source size minus variant size.
 	 *
+	 * A file that several rows share is on disk once, so each path counts once.
+	 *
 	 * Variants that are not smaller than their source are never stored; the guard only
 	 * keeps unsigned arithmetic from failing on a row with unknown sizes.
 	 *
@@ -523,7 +525,8 @@ class VariantRepository {
 
 		return (int) $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COALESCE( SUM( CASE WHEN source_file_size > file_size THEN source_file_size - file_size ELSE 0 END ), 0 ) FROM {$this->table()} WHERE status = %s AND format = %s",
+				'SELECT COALESCE( SUM( files.saved ), 0 ) FROM ( SELECT MAX( CASE WHEN source_file_size > file_size THEN source_file_size - file_size ELSE 0 END ) AS saved FROM %i WHERE status = %s AND format = %s GROUP BY relative_path ) AS files',
+				$this->table(),
 				VariantStatus::DONE,
 				$format
 			)
