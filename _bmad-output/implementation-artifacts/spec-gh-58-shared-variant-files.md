@@ -123,6 +123,10 @@ A and B are attachments with one source. H1 and H2 are file hashes.
 | Blind | The same file is hashed several times | low | rejected | True, but variant files are small next to one encode, and each check must see the current file. |
 | Blind | `accept()` reports a database error as `row_gone` | low | rejected | The frozen matrix asks for `row_gone` when the own write did not land. |
 | Blind | Spec checkboxes and notes not filled | false | rejected | Bookkeeping of this workflow, done at the end of the review. |
+| Re-review of `c580861`, `38744e3` | A hash handed over during an attempt is lost when the attempt then fails | medium | patch | `fail()` gave up the reserved path although the row now held the only hash, so every later sync ended `target_exists_foreign`. Reproduced by a test. |
+| Re-review | `is_attachment_file()` reads a database error as "not an original" | low | patch | Older than this change, but it guards the same unlink and the loss would be an original. A failed lookup now keeps the file. |
+| Re-review | A lost connection leaves `last_error` empty, so `find_by_path()` reports no rows | low | patch | `wpdb::query()` returns false before it sets `last_error`. The result of `query()` is checked instead. |
+| Re-review | The converter's discard keeps the file on a database error, but no row remembers it | low | defer | Safe for the file, leaves an orphan. |
 
 ## Design Notes
 

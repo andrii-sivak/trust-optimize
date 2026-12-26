@@ -40,3 +40,6 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
   summary: A bulk sync does not let an attachment with exhausted attempts accept the finished files of a duplicate, although accepting needs no encoding.
   evidence: `VariantPlanner` does not reset failed rows when attempts reach `MAX_ATTEMPTS`. On a real library of 1818 attachments, attachment 301 stayed `max_attempts` after the bulk sync while its duplicate 997 was fully `done`; `wp trust-optimize sync-attachment 301` then accepted all its files at once.
+- source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
+  summary: When the converter gives up a file (`not_smaller`, `row_gone`) and the owner lookup fails with a database error, the file stays on disk and no row has its hash.
+  evidence: `ImageConverter::discard_unowned_file()` ignores the null of `FileOwnership::leave_to_other_rows()`; the own row is already cleared or gone. Nothing needed is deleted, but the orphan makes a later re-encode end `target_exists_foreign`.
