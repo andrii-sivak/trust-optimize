@@ -63,7 +63,9 @@ class DuplicatedMediaQueueTest extends WP_UnitTestCase {
 	}
 
 	/**
-	 * What WPML does: during the metadata filter, before the plugin, give every language its attachment.
+	 * What WPML does: during the metadata filter, before the plugin, fill the metadata of the other languages.
+	 *
+	 * It leaves an attachment alone that already has metadata with a file.
 	 *
 	 * @param callable $make Creates the duplicates of an attachment and returns their IDs.
 	 */
@@ -76,7 +78,7 @@ class DuplicatedMediaQueueTest extends WP_UnitTestCase {
 				}
 
 				foreach ( $this->duplicates as $duplicate ) {
-					if ( metadata_exists( 'post', $duplicate, '_wp_attachment_metadata' ) ) {
+					if ( '' === get_post_meta( $duplicate, '_wp_attachment_metadata', true ) && metadata_exists( 'post', $duplicate, '_wp_attachment_metadata' ) ) {
 						update_post_meta( $duplicate, '_wp_attachment_metadata', $metadata );
 					}
 				}
@@ -115,7 +117,9 @@ class DuplicatedMediaQueueTest extends WP_UnitTestCase {
 			function ( $id ) use ( $count ) {
 				$ids = array();
 				for ( $i = 0; $i < $count; $i++ ) {
-					$ids[] = $this->duplicate( $id );
+					$duplicate = $this->duplicate( $id, array( '_wp_attached_file' ) );
+					add_post_meta( $duplicate, '_wp_attachment_metadata', '' );
+					$ids[] = $duplicate;
 				}
 
 				return $ids;
@@ -313,7 +317,9 @@ class DuplicatedMediaQueueTest extends WP_UnitTestCase {
 		$id = $this->upload();
 		$this->run_queue();
 
-		$duplicate = $this->duplicate( $id, $keys );
+		$duplicate = $this->duplicate( $id, array( $keys[0] ) );
+		$this->assert_untouched( $duplicate );
+		add_post_meta( $duplicate, $keys[1], get_post_meta( $id, $keys[1], true ) );
 
 		$this->assertSame( array( $duplicate ), $this->queued() );
 		$this->assertSame( 0, $this->run_queue() );
@@ -358,6 +364,19 @@ class DuplicatedMediaQueueTest extends WP_UnitTestCase {
 
 		$this->assertSame( array(), $early );
 		$this->assertSame( array( $id ), $this->queued() );
+	}
+
+	public function test_metadata_added_again_to_the_only_attachment_of_a_file_queues_nothing() {
+		$id = $this->upload();
+		$this->run_queue();
+		$metadata = wp_get_attachment_metadata( $id );
+		file_put_contents( get_attached_file( $id ), 'x', FILE_APPEND );
+		clearstatcache();
+
+		delete_post_meta( $id, '_wp_attachment_metadata' );
+		add_post_meta( $id, '_wp_attachment_metadata', $metadata );
+
+		$this->assertSame( array(), $this->queued() );
 	}
 
 	public function test_a_source_replaced_in_place_queues_both_and_both_get_the_new_data() {

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- An uploaded or replaced image now queues every attachment that shares its file (duplicated media: WPML, Polylang), so the other languages are served with `<picture>` without a bulk sync. A duplicate created later is queued when it gets its file and metadata. Duplicates that already exist without variants still need one bulk sync.
+- An uploaded or replaced image now queues every attachment that shares its file (duplicated media: WPML, Polylang), so the other languages are served with `<picture>` without a bulk sync. A duplicate created later is queued when it gets its file and metadata. Duplicates that already exist without variants still need one bulk sync. Known limit: when the browser creates the image sizes (block editor, WordPress 7.1+), WPML 4.6.3 saves no sizes for the other languages, so only their full-size image gets variants.
 
 ## [1.1.1] - 2026-12-27
 
