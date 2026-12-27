@@ -4,7 +4,7 @@ Tags: webp, avif, images, performance, optimization
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.0
+Stable tag: 1.1.1
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -189,6 +189,13 @@ Filters:
 
 == Changelog ==
 
+= 1.1.1 =
+* Fixes duplicated media (WPML, Polylang), a regression in 1.1.0: attachments that share one source file now share its WebP and AVIF files. Before, only one of them was served through `<picture>`.
+* Removing the variants of one of these attachments keeps the files the others still use.
+* Saved bytes in the statistics count a shared file once.
+* Existing sites: run a bulk conversion once and clear the page cache. Finished files are taken over without encoding them again.
+* See CHANGELOG.md in the plugin for the complete list.
+
 = 1.1.0 =
 * Requires WordPress 7.0 or higher. Upgrades the database schema to 1.2.0, including removal of unused bulk job columns.
 * Safer conversion ownership and file publication, dead worker recovery, and bulk Pause/Resume that parks queued attachments.
@@ -206,6 +213,9 @@ Filters:
 * See CHANGELOG.md in the plugin for the complete list.
 
 == Upgrade Notice ==
+
+= 1.1.1 =
+Fixes missing WebP and AVIF images on sites with duplicated media (WPML, Polylang). Run a bulk conversion once after the update and clear the page cache. No database changes.
 
 = 1.1.0 =
 Requires WordPress 7.0+. Migrates the database to schema 1.2.0 and drops unused job columns. Back up files and database together; downgrade requires restoring both. Existing variants are not automatically reprocessed: remove optimized files and convert again to apply encoder quality.
