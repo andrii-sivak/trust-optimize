@@ -88,6 +88,10 @@ flowchart TD
 - **Rule:**
   - **Hook and group.** Conversion is the action `trust_optimize_process_attachment` with args `attachment_id => N`. Every plugin action is in the group `trust-optimize`.
   - **Background entry points.** Every one of them (uploads via `wp_generate_attachment_metadata`, imports, bulk, retries) creates work through this queue. The first action is enqueued only after a queueing CAS (`mark_queued`, `requeue`) hit a row. Deduplication is that CAS; AS `$unique` is used only for actions without args, because its meaning differs between AS 3.x and 4.x.
+  - **Duplicated media.** Attachments with exactly the same `_wp_attached_file` (WPML, Polylang) are queued together, without any plugin-specific API:
+    - `wp_generate_attachment_metadata` plans and queues the attachment first, then the others that have its file;
+    - an attachment that gets its file and metadata without that filter is queued when another attachment already has variant rows of the file;
+    - a conversion result never queues another attachment, and no periodic task looks for attachments without rows. The first would let failing duplicates queue each other forever, the second would undo a removal.
   - **Next action.** Only `ConversionQueue::process()` schedules an attachment's next action, from the worker result: `finished`, `continue` (time budget spent), `defer` (at the gate's next attempt time) or `parked`. The gate and the worker never schedule. Pending variants alone are not a reason to continue.
 
 ### AD-5 — The plugin is a guest in the shared Action Scheduler
@@ -476,7 +480,6 @@ Where the diagnostics writer (AD-18) lives is decided in the #26 spec.
 - **Action Scheduler upgrade to 4.x.** Owned by #1; AD-4 and AD-5 hold on 3.9.3 and 4.x.
 - **Overdue-tasks notice per environment, and readme guidance on runners and CLI vs web.** Owned by #25 (notice) and #22 (readme).
 - **Per-image settings.** Owned by #40, within AD-13 and AD-14. #40 also decides how an override applies to attachments that share one file: their rows cannot ask for different parameters.
-- **Queueing the duplicates of a new upload.** WPML and Polylang write a duplicate's metadata without `wp_generate_attachment_metadata`, so only the original is queued and the duplicate waits for the next bulk. A separate change after #58, within AD-4.
 - **AVIF encoder speed and AVIF-vs-WebP preference.** Owned by #27, after the measurements in #32.
 - **Showing an occupied target as `skipped`, and when planning retries it.** AD-13 records `failed` / `target_exists_foreign`. The file is kept and the attempt ends normally. Changing that outcome to `skipped`, together with how the result is shown and the retry rules, is a later change. It is not part of #19. When it lands, that writer uses its own reason and joins the AD-8 exclusions in the same change (AD-3).
 - **Dimensions of an intermediate size file.** #10 applies the pixel and memory checks to the attached file only. A size file whose own width and height are missing is still decoded when the attached file passes. Checking each file is the per-variant gate of AD-11, owned by #26 and #32. #10 does not add it.
