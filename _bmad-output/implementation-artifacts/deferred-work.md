@@ -43,3 +43,7 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-gh-58-shared-variant-files.md`
   summary: When the converter gives up a file (`not_smaller`, `row_gone`) and the owner lookup fails with a database error, the file stays on disk and no row has its hash.
   evidence: `ImageConverter::discard_unowned_file()` ignores the null of `FileOwnership::leave_to_other_rows()`; the own row is already cleared or gone. Nothing needed is deleted, but the orphan makes a later re-encode end `target_exists_foreign`.
+
+- source_spec: `_bmad-output/implementation-artifacts/spec-gh-62-queue-duplicated-media.md`
+  summary: Give duplicated media the variants of all sizes when its own saved metadata has none (#63, low priority).
+  evidence: Block editor uploads on WordPress 7.1+ run `wp_generate_attachment_metadata` twice (create without sizes, finalize with all). WPML 4.6.3 skips duplicates that already have a `file`, so they keep metadata without sizes. Reproduced through REST on WordPress 7.2: the uploaded attachment had 4 WebP variants, the duplicate 1. The planner would have to use the fullest metadata among attachments of the same file, or WPML has to be fixed.

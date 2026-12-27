@@ -350,7 +350,7 @@ class VariantPlanner {
 	 * @param string $mime MIME type.
 	 * @return bool
 	 */
-	private static function is_convertible_mime( $mime ) {
+	public static function is_convertible_mime( $mime ) {
 		return in_array( $mime, self::SOURCE_MIMES, true );
 	}
 

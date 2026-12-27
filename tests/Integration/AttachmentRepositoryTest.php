@@ -490,4 +490,29 @@ class AttachmentRepositoryTest extends WP_UnitTestCase {
 		$this->assertSame( 1, $this->attachments->get_attempts( 736 ), 'The interrupted claim is not a death.' );
 		$this->assertSame( 1, $this->attachments->get_attempts( 737 ), 'A queued row keeps what it had.' );
 	}
+
+	private function post_with_file( $file, array $post = array() ) {
+		$id = self::factory()->post->create(
+			$post + array(
+				'post_type'      => 'attachment',
+				'post_status'    => 'inherit',
+				'post_mime_type' => 'image/jpeg',
+			)
+		);
+		add_post_meta( $id, '_wp_attached_file', $file );
+
+		return $id;
+	}
+
+	public function test_attachments_are_found_by_exactly_the_same_file_in_id_order() {
+		$first  = $this->post_with_file( '2026/12/cafe.jpg' );
+		$second = $this->post_with_file( '2026/12/cafe.jpg', array( 'post_mime_type' => 'image/png' ) );
+		$this->post_with_file( '2026/12/Cafe.jpg' );
+		$this->post_with_file( '2026/12/café.jpg' );
+		$this->post_with_file( '2026/12/other.jpg' );
+		$this->post_with_file( '2026/12/cafe.jpg', array( 'post_type' => 'page' ) );
+		$this->post_with_file( '2026/12/cafe.jpg', array( 'post_mime_type' => 'application/pdf' ) );
+
+		$this->assertSame( array( $first, $second ), $this->attachments->find_ids_by_file( '2026/12/cafe.jpg' ) );
+	}
 }

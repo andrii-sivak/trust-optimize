@@ -602,7 +602,7 @@ class AttemptSafetyTest extends WP_UnitTestCase {
 		$this->attachments->set_state( $id, AttachmentState::QUEUED );
 		$plugin    = Plugin::get_instance();
 		$processor = new AttachmentProcessor( $this->attachments, $this->variants, $this->converter, $plugin->planner, $plugin->cleanup, new TrustOptimize\Admin\Settings(), new CapabilityService(), new DatabaseManager() );
-		$queue     = new ConversionQueue( $this->attachments, $processor, $plugin->planner, new DatabaseManager() );
+		$queue     = new ConversionQueue( $this->attachments, $processor, $plugin->planner, new DatabaseManager(), $this->variants );
 		$this->writer->between = function () use ( $id ) {
 			$this->assertTrue( $this->attachments->recover_dead( $id, $this->attachments->get( $id )['attempt_token'] ) );
 		};

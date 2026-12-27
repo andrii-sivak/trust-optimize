@@ -151,7 +151,7 @@ class Plugin {
 		$this->planner          = new VariantPlanner( $variants, $attachments, $settings, $capabilities );
 		$this->cleanup          = new ImageCleanupService( $variants, $attachments, $ownership );
 		$this->processor        = new AttachmentProcessor( $attachments, $variants, $converter, $this->planner, $this->cleanup, $settings, $capabilities, $database, $diagnostics );
-		$this->conversion_queue = new ConversionQueue( $attachments, $this->processor, $this->planner, $database );
+		$this->conversion_queue = new ConversionQueue( $attachments, $this->processor, $this->planner, $database, $variants );
 		$this->inventory        = new Inventory( $eligibility, $attachments, $variants, $settings, $capabilities );
 		$this->job_health       = new JobHealth( $attachments, $jobs, $this->conversion_queue, $database, $variants );
 		$this->bulk_producer    = new BulkProducer( $jobs, $eligibility, $progress, $attachments, $this->conversion_queue, $this->cleanup, $this->inventory, $settings, $capabilities, $database, $this->job_health );
