@@ -7,9 +7,9 @@ paradigm: 'layered WordPress plugin with one composition root; producer-consumer
 scope: 'TrustOptimize plugin as of main 61e8212 (amended for #34; AD-1 exceptions recorded at 0943f8c): queue and Action Scheduler, bulk jobs and their liveness, resource gate and pacing, format capability, file ownership, variant storage, multisite'
 status: final
 created: '2026-11-16'
-updated: '2026-11-20'
-binds: ['#10', '#19', '#21', '#22', '#26', '#28', '#29', '#30', '#31', '#32', '#34', '#35']
-sources: ['code at 0943f8c and 61e8212', 'AGENTS.md', 'readme.txt', 'GitHub issues #1-#40', 'owner decisions 2026-11-17', 'owner decisions for #30 2026-11-17 (AD-7, AD-9, AD-10)', 'owner decisions for #34 2026-11-18 (AD-5, AD-8, AD-9, AD-10)', 'owner decision for #19 2026-11-20 (AD-13): occupied target stays failed/target_exists_foreign; skipped, its display and its retry rules are deferred', 'owner decision for #10 2026-11-20: attached file only; positive metadata trusted; unknown_dimensions keeps done variants under AD-14; too_large deletion unchanged']
+updated: '2026-12-26'
+binds: ['#10', '#19', '#21', '#22', '#26', '#28', '#29', '#30', '#31', '#32', '#34', '#35', '#58']
+sources: ['code at 0943f8c and 61e8212', 'AGENTS.md', 'readme.txt', 'GitHub issues #1-#40', 'owner decisions 2026-11-17', 'owner decisions for #30 2026-11-17 (AD-7, AD-9, AD-10)', 'owner decisions for #34 2026-11-18 (AD-5, AD-8, AD-9, AD-10)', 'owner decision for #19 2026-11-20 (AD-13): occupied target stays failed/target_exists_foreign; skipped, its display and its retry rules are deferred', 'owner decision for #10 2026-11-20: attached file only; positive metadata trusted; unknown_dimensions keeps done variants under AD-14; too_large deletion unchanged', 'owner decisions for #58 2026-12-26 (AD-13, AD-14): any row that recorded a file confirms it; shared files are accepted, not encoded twice']
 companions: []
 ---
 
@@ -75,7 +75,7 @@ flowchart TD
 - **Rule:**
   - Transitions that several writers can attempt are conditional `UPDATE … WHERE <expected state>` in a repository: queueing, claiming, requeueing, parking, failing after a death, and every job status change. The caller acts only if the update hit a row.
   - Unconditional writes (`set_state`, `recompute`, `assign_job`, `VariantRepository::upsert`) are made only by the current claim holder, by the planner, or by the producer for its own job.
-  - **Variant evidence statuses.** Only a worker's token-guarded transition writes or refreshes a variant row in `processing`, `done`, `skipped` or `failed`. The exceptions are the death CAS and the poison CAS (`failed` / `max_attempts`) and cleanup (`failed` / `delete_failed`). The planner writes only `pending`, and refreshing an existing row never touches its `updated_at` unless it changes its status to `pending`. A new writer of these statuses (AD-14 keep-done, #26, #35, #40, and the deferred occupied-target status change) uses its own reason and is added to the AD-8 exclusions in the same change.
+  - **Variant evidence statuses.** Only a worker's token-guarded transition writes or refreshes a variant row in `processing`, `done`, `skipped` or `failed`. The exceptions are the death CAS and the poison CAS (`failed` / `max_attempts`) and cleanup (`failed` / `delete_failed`). File data copied to the other rows of a shared file (AD-13, Replace and Hand over) is not a status write: it changes no status and no `updated_at`, is never attempt evidence (AD-8), and drops the variant cache of every attachment it touches. The planner writes only `pending`, and refreshing an existing row never touches its `updated_at` unless it changes its status to `pending`. A new writer of these statuses (AD-14 keep-done, #26, #35, #40, and the deferred occupied-target status change) uses its own reason and is added to the AD-8 exclusions in the same change.
   - Status values are constants of `Domain\AttachmentState`, `VariantStatus` and `JobStatus`, within `COLUMN_LENGTH` (32).
 
 ### AD-4 — One AS action per attachment, scheduled by one place [ADOPTED, amended]
@@ -298,14 +298,20 @@ flowchart TD
 
 ### AD-13 — The plugin touches only files it provably owns [ADOPTED, amended]
 
-- **Binds:** optimization, files, cleanup, uninstall, per-image actions, #19, #30, #40
-- **Prevents:** overwriting or deleting originals, WordPress sizes, other plugins' files or a foreign file that appeared on a reserved path.
+- **Binds:** optimization, files, cleanup, uninstall, per-image actions, statistics, #19, #30, #40, #58
+- **Prevents:** overwriting or deleting originals, WordPress sizes, other plugins' files or a foreign file that appeared on a reserved path; the writer and the cleanup disagreeing about who owns a file that several attachments share.
 - **Rule:**
   - **Naming and writing.** A variant file is `<source file>.<format>` (`photo.jpg.webp`) next to its source inside uploads. It is written as a temporary file plus rename, after its row reserved `relative_path`.
-  - **The rename is part of a publication.** It never replaces a file that another attempt published. A served file only changes through a publication that still holds its attempt (AD-10).
-  - **Ownership** is confirmed only when a variant row owns the `relative_path` and the file's hash equals the row's `file_hash`, which is recorded after a successful write. A reservation row plus a matching path is not confirmation.
+  - **The rename is part of a publication.** It never replaces a file that another attempt on the same attachment published. A file shared with another attachment follows **Shared file** below. A served file only changes through a publication that still holds its attempt (AD-10).
+  - **Ownership** is confirmed only when a variant row records the file's `relative_path` and its `file_hash` equals the file's hash. Any row confirms it, whichever attachment the row belongs to. The hash is recorded after a successful write or an acceptance (below). A reservation row plus a matching path is not confirmation.
+  - **Shared file.** Attachments with the same source file (duplicated media: WPML, Polylang) share one variant file, and each has its own row for it. They are recognized by the source path in the variant rows, never through another plugin's API.
+    - **Accept.** A worker whose target exists reserves the path, then looks for a `done` row of another attachment with the same `relative_path`, `source_relative_path` and format, a hash that matches the file, the current source size and the requested quality. It looks before opening an editor and again when publishing. If there is one, its own row becomes `done` with the same file data through its token-guarded transition. Nothing is encoded, or the temporary file is deleted and nothing is published.
+    - **Replace.** When ownership is confirmed and no row can be accepted, the file may be replaced through a normal publication. That publication also copies the new file's data (hash, sizes, dimensions, quality, source size, reason) to the other `done` rows of the path, so no `done` row describes a file that is gone.
+    - **Hand over.** A deletion that confirmed the file but leaves it to other rows first copies the confirmed hash to them. Every row with the `relative_path` counts as another owner, with or without a hash.
+    - **Order against acceptance.** A deletion first takes its own row out of `done`, then asks for other owners, then unlinks, then removes the row. Either it sees the reservation, or the accepting worker finds no `done` row.
+    - **No path lock.** Publications of one path by two attachments are not serialized. That may leave a `target_exists_foreign` row, which the next sync repairs, or an older hash on a row. An older hash never permits a deletion: the file stays on disk, and a later re-encode can end `target_exists_foreign`.
   - **What may be changed.** The plugin changes or deletes only files with confirmed ownership. Originals, WordPress sizes and other attachments' files are never touched.
-  - **Occupied target.** When the target path holds a file without confirmed ownership, the writer records `failed` / `target_exists_foreign` and a message saying the file exists and is not confirmed as TrustOptimize's. Work continues. The plugin never adopts, overwrites or deletes such a file, in any action. The file is kept, and the attempt ends normally, not as a death.
+  - **Occupied target.** When the target path holds a file without confirmed ownership, the writer records `failed` / `target_exists_foreign` and a message saying the file exists and is not confirmed as TrustOptimize's. Work continues. The plugin never accepts, overwrites or deletes such a file, in any action. The file is kept, and the attempt ends normally, not as a death.
   - **Deletion.** A file shared by several rows is deleted by its last owner. Every deletion is verified on the filesystem; a row whose file could not be deleted is kept as `failed`.
 
 ### AD-14 — Variant storage, staleness and delivery during re-optimization [ADOPTED, amended]
@@ -313,8 +319,9 @@ flowchart TD
 - **Binds:** planning, storage, frontend, bulk sync
 - **Prevents:** serving unfinished files; a delivery gap while a variant is re-optimized; serving a variant that no longer matches its source; per-job profiles diverging from current settings.
 - **Rule:**
-  - One row per `(attachment_id, size_name, format)`.
+  - One row per `(attachment_id, size_name, format)`. Rows of several attachments may point at one file (AD-13). Counts of attachments and variants are per row; bytes saved are per file: each `relative_path` counts once.
   - A variant is servable only through `VariantRepository::servable_path()`, which requires status `done` and a `relative_path`.
+  - Attachments with the same source path are interchangeable for delivery. When an image is identified only by its URL, the one with a servable row for that path and the lowest ID is used.
   - A row is stale when its stored parameters differ from the current settings or its source file changed. There is no profile hash.
   - **Re-optimization.** A `done` variant keeps status `done` and keeps being served until its replacement is successfully published, as long as it still matches the current source file and its format is enabled.
     - It leaves delivery when the source is replaced or deleted, the format is disabled, or the user removes the variant explicitly.
@@ -468,7 +475,8 @@ Where the diagnostics writer (AD-18) lives is decided in the #26 spec.
 - **Site traversal order and limits on large networks.** Activation and deactivation in #28, uninstall in #29, within AD-15.
 - **Action Scheduler upgrade to 4.x.** Owned by #1; AD-4 and AD-5 hold on 3.9.3 and 4.x.
 - **Overdue-tasks notice per environment, and readme guidance on runners and CLI vs web.** Owned by #25 (notice) and #22 (readme).
-- **Per-image settings.** Owned by #40, within AD-13 and AD-14.
+- **Per-image settings.** Owned by #40, within AD-13 and AD-14. #40 also decides how an override applies to attachments that share one file: their rows cannot ask for different parameters.
+- **Queueing the duplicates of a new upload.** WPML and Polylang write a duplicate's metadata without `wp_generate_attachment_metadata`, so only the original is queued and the duplicate waits for the next bulk. A separate change after #58, within AD-4.
 - **AVIF encoder speed and AVIF-vs-WebP preference.** Owned by #27, after the measurements in #32.
 - **Showing an occupied target as `skipped`, and when planning retries it.** AD-13 records `failed` / `target_exists_foreign`. The file is kept and the attempt ends normally. Changing that outcome to `skipped`, together with how the result is shown and the retry rules, is a later change. It is not part of #19. When it lands, that writer uses its own reason and joins the AD-8 exclusions in the same change (AD-3).
 - **Dimensions of an intermediate size file.** #10 applies the pixel and memory checks to the attached file only. A size file whose own width and height are missing is still decoded when the attached file passes. Checking each file is the per-variant gate of AD-11, owned by #26 and #32. #10 does not add it.

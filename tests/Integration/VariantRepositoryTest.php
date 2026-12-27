@@ -168,14 +168,38 @@ class VariantRepositoryTest extends WP_UnitTestCase {
 		$this->assertNull( VariantRepository::servable_path( array( 'status' => VariantStatus::DONE, 'relative_path' => '' ) ) );
 	}
 
-	public function test_find_other_owners_ignores_the_attachment_itself() {
+	public function test_find_by_path_returns_the_current_rows_of_every_attachment_and_status() {
 		$this->repo->upsert( $this->variant( array( 'attachment_id' => 801, 'status' => VariantStatus::DONE, 'relative_path' => '2026/05/shared.jpg.webp' ) ) );
-		$this->repo->upsert( $this->variant( array( 'attachment_id' => 802, 'status' => VariantStatus::DONE, 'relative_path' => '2026/05/own.jpg.webp' ) ) );
+		$this->repo->upsert( $this->variant( array( 'attachment_id' => 802, 'status' => VariantStatus::FAILED, 'relative_path' => '2026/05/shared.jpg.webp' ) ) );
+		$this->repo->upsert( $this->variant( array( 'attachment_id' => 803, 'status' => VariantStatus::DONE, 'relative_path' => '2026/05/own.jpg.webp' ) ) );
 
-		$owners = $this->repo->find_other_owners( 802, array( '2026/05/shared.jpg.webp', '2026/05/own.jpg.webp', '2026/05/none.jpg.webp' ) );
+		$rows = $this->repo->find_by_path( '2026/05/shared.jpg.webp' );
 
-		$this->assertSame( array( '2026/05/shared.jpg.webp' => 801 ), $owners );
-		$this->assertSame( array(), $this->repo->find_other_owners( 802, array() ) );
+		$this->assertSame( array( 801, 802 ), array_column( $rows, 'attachment_id' ) );
+		$this->assertSame( array(), $this->repo->find_by_path( '2026/05/none.jpg.webp' ) );
+	}
+
+	public function test_file_data_is_copied_without_touching_status_timestamp_or_path() {
+		$id  = $this->repo->upsert( $this->variant( array( 'status' => VariantStatus::DONE, 'relative_path' => '2026/05/shared.jpg.webp', 'reason' => 'quality_applied:77' ) ) );
+		$old = $this->age( $id );
+		$this->repo->get_for_attachment( 501 );
+
+		$this->repo->copy_file_data(
+			$this->repo->find_by_path( '2026/05/shared.jpg.webp' ),
+			array(
+				'width'         => 10,
+				'height'        => 20,
+				'file_size'     => 30,
+				'file_hash'     => 'abc',
+				'reason'        => null,
+				'status'        => VariantStatus::PENDING,
+				'relative_path' => 'elsewhere.webp',
+			)
+		);
+
+		$row = $this->repo->get_for_attachment( 501 )[0];
+		$this->assertSame( array( 10, 20, 30, 'abc', null ), array( $row['width'], $row['height'], $row['file_size'], $row['file_hash'], $row['reason'] ), 'The cache follows the write.' );
+		$this->assertSame( array( VariantStatus::DONE, '2026/05/shared.jpg.webp', $old ), array( $row['status'], $row['relative_path'], $row['updated_at'] ) );
 	}
 
 	public function test_delete_and_count_by_status() {

@@ -394,7 +394,7 @@ class Notices {
 			case 'publication_incomplete':
 				$what = sprintf(
 					/* translators: 1: attachment ID, 2: date and time, 3: file path. */
-					__( 'The publication of the optimized files of attachment %1$d did not finish (since %2$s). The file at %3$s may already be the new version while its record keeps the previous hash. It is not served while its record is not "done", and it will be kept and reported as target_exists_foreign.', 'trust-optimize' ),
+					__( 'The publication of the optimized files of attachment %1$d did not finish (since %2$s). The file at %3$s may already be the new version while its record keeps the previous hash. It is not served while its record is not "done", and it will be kept and reported as target_exists_foreign, unless another attachment shares the file and has a finished record of it.', 'trust-optimize' ),
 					$id,
 					$since,
 					implode( ', ', $attempt['paths'] )

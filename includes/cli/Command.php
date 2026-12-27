@@ -322,7 +322,8 @@ class Command {
 	 *
 	 * Without options the command only shows the attempt and the command that confirms it. It never deletes or
 	 * overwrites a file: a file that may already be the new version stays where it is, is not served while its
-	 * record is not "done", and is reported as target_exists_foreign by the next conversion.
+	 * record is not "done", and is reported as target_exists_foreign by the next conversion, unless another
+	 * attachment shares the file and has a finished record of it.
 	 *
 	 * ## OPTIONS
 	 *

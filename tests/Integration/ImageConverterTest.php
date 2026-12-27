@@ -14,6 +14,7 @@ use TrustOptimize\Features\Optimization\ImageConverter;
 use TrustOptimize\Files\AtomicImageWriter;
 use TrustOptimize\Files\FileOwnership;
 use TrustOptimize\Queue\ConversionQueue;
+use TrustOptimize\Service\ImageCleanupService;
 use TrustOptimize\Domain\AttachmentState;
 use TrustOptimize\Settings\OptimizationSettings;
 use TrustOptimize\Storage\AttachmentRepository;
@@ -128,7 +129,7 @@ class ImageConverterTest extends WP_UnitTestCase {
 		$database           = new DatabaseManager();
 		$this->variants     = new VariantRepository( $database );
 		$this->attachments  = new AttachmentRepository( $database, $this->variants );
-		$this->converter    = new ImageConverter( $this->variants, new AtomicImageWriter( new FileOwnership( $this->variants ) ), $this->capabilities, $this->attachments );
+		$this->converter    = new ImageConverter( $this->variants, new AtomicImageWriter( new FileOwnership( $this->variants ) ), $this->capabilities, $this->attachments, new FileOwnership( $this->variants ) );
 	}
 
 	/**
@@ -605,7 +606,7 @@ class ImageConverterTest extends WP_UnitTestCase {
 			}
 		};
 
-		return new ImageConverter( $this->variants, $writer, $this->capabilities, $this->attachments );
+		return new ImageConverter( $this->variants, $writer, $this->capabilities, $this->attachments, new FileOwnership( $this->variants ) );
 	}
 
 	/**
@@ -666,6 +667,7 @@ class ImageConverterTest extends WP_UnitTestCase {
 		$this->assertSame( 'row_gone', $result->get_message() );
 		$this->assertFileExists( $this->dir . '/photo.jpg.webp', 'The other row still points at the file.' );
 		$this->assertSame( array( $other ), array_column( $this->variants->get_for_attachment( 912 ), 'id' ) );
+		$this->assertSame( hash_file( 'sha256', $this->dir . '/photo.jpg.webp' ), $this->variants->get_for_attachment( 912 )[0]['file_hash'], 'The row that keeps the file can prove it is ours.' );
 	}
 
 	public function test_a_not_smaller_outcome_reports_the_row_gone_too() {
@@ -866,5 +868,285 @@ class ImageConverterTest extends WP_UnitTestCase {
 		$after = $this->variants->get_for_attachment( 931 )[0];
 		$this->assertSame( array( VariantStatus::FAILED, 'target_exists_foreign' ), array( $after['status'], $after['reason'] ) );
 		$this->assertSame( 'foreign', file_get_contents( $this->dir . '/noise.jpg.webp' ) );
+	}
+
+	/**
+	 * Break the queries that contain a text.
+	 *
+	 * @param string $needle Text of the query to break.
+	 * @return callable Call it to stop breaking.
+	 */
+	private function break_queries( $needle ) {
+		global $wpdb;
+
+		$break = static function ( $query ) use ( $needle ) {
+			return false !== strpos( $query, $needle ) ? 'SELECT * FROM trust_optimize_no_such_table' : $query;
+		};
+		add_filter( 'query', $break );
+		$wpdb->suppress_errors( true );
+
+		return static function () use ( $break, $wpdb ) {
+			remove_filter( 'query', $break );
+			$wpdb->suppress_errors( false );
+		};
+	}
+
+	/**
+	 * A converted attachment 940 and the pending row of attachment 941, which has the same source.
+	 *
+	 * @return array The pending row.
+	 */
+	private function duplicate_of_a_converted_image() {
+		$this->assertTrue( $this->convert_row( $this->converter, $this->source( 'photo.jpg', 'jpg', 940 ), $this->settings() )->is_success() );
+		$this->variants->upsert(
+			array(
+				'attachment_id'        => 941,
+				'size_name'            => 'original',
+				'format'               => 'webp',
+				'source_relative_path' => $this->relative_dir . '/photo.jpg',
+			)
+		);
+
+		return $this->variants->get_for_attachment( 941 )[0];
+	}
+
+	/**
+	 * The stored columns that describe a variant file.
+	 *
+	 * @param int $attachment_id Attachment ID.
+	 * @return array
+	 */
+	private function file_data( $attachment_id ) {
+		return array_intersect_key(
+			$this->variants->get_for_attachment( $attachment_id )[0],
+			array_flip( array_merge( array( 'relative_path' ), VariantRepository::FILE_COLUMNS ) )
+		);
+	}
+
+	public function test_a_duplicate_takes_over_the_variant_without_opening_an_editor() {
+		$row = $this->duplicate_of_a_converted_image();
+		add_filter( 'wp_image_editors', '__return_empty_array' );
+		$inode = fileinode( $this->dir . '/photo.jpg.webp' );
+
+		$result = $this->convert_row( $this->converter, $row, $this->settings() );
+
+		$this->assertTrue( $result->is_success(), wp_json_encode( $result->to_array() ) );
+		$this->assertSame( VariantStatus::DONE, $this->variants->get_for_attachment( 941 )[0]['status'] );
+		$this->assertSame( $this->file_data( 940 ), $this->file_data( 941 ) );
+		clearstatcache();
+		$this->assertSame( $inode, fileinode( $this->dir . '/photo.jpg.webp' ), 'The file was not written again.' );
+	}
+
+	public function test_an_acceptance_whose_own_write_does_not_land_leaves_the_file() {
+		$row  = $this->duplicate_of_a_converted_image();
+		$hash = hash_file( 'sha256', $this->dir . '/photo.jpg.webp' );
+
+		$stop = $this->break_queries( "status = 'done'" );
+		try {
+			$result = $this->convert_row( $this->converter, $row, $this->settings() );
+		} finally {
+			$stop();
+		}
+
+		$this->assertSame( 'row_gone', $result->get_message() );
+		$this->assertSame( $hash, hash_file( 'sha256', $this->dir . '/photo.jpg.webp' ) );
+	}
+
+	public function test_a_neighbour_that_only_reserved_the_path_confirms_nothing() {
+		file_put_contents( $this->dir . '/photo.jpg.webp', 'foreign' );
+		$this->variants->upsert(
+			array(
+				'attachment_id'        => 942,
+				'size_name'            => 'original',
+				'format'               => 'webp',
+				'status'               => VariantStatus::PROCESSING,
+				'source_relative_path' => $this->relative_dir . '/photo.jpg',
+				'relative_path'        => $this->relative_dir . '/photo.jpg.webp',
+			)
+		);
+
+		$result = $this->convert_row( $this->converter, $this->source( 'photo.jpg', 'jpg', 943 ), $this->settings() );
+
+		$this->assertSame( 'target_exists_foreign', $result->get_message() );
+		$this->assertSame( 'foreign', file_get_contents( $this->dir . '/photo.jpg.webp' ) );
+	}
+
+	public function test_a_neighbour_that_recorded_another_content_confirms_nothing() {
+		$row = $this->duplicate_of_a_converted_image();
+		file_put_contents( $this->dir . '/photo.jpg.webp', 'foreign' );
+
+		$result = $this->convert_row( $this->converter, $row, $this->settings() );
+
+		$this->assertSame( 'target_exists_foreign', $result->get_message() );
+		$this->assertSame( 'foreign', file_get_contents( $this->dir . '/photo.jpg.webp' ) );
+	}
+
+	public function test_a_duplicate_that_is_not_smaller_leaves_the_file_and_the_other_row() {
+		file_put_contents( $this->dir . '/noise.jpg.webp', 'shared variant' );
+		$shared = array(
+			'relative_path' => $this->relative_dir . '/noise.jpg.webp',
+			'file_hash'     => hash( 'sha256', 'shared variant' ),
+		);
+		$row    = $this->noisy_source( 'noise.jpg', 944, $shared );
+		$this->variants->upsert(
+			array(
+				'attachment_id'        => 945,
+				'size_name'            => 'original',
+				'format'               => 'webp',
+				'status'               => VariantStatus::DONE,
+				'source_relative_path' => $this->relative_dir . '/noise.jpg',
+			) + $shared
+		);
+		$other = $this->variants->get_for_attachment( 945 );
+
+		$result = $this->convert_row( $this->converter, $row, $this->settings( 100 ) );
+
+		$this->assertSame( 'not_smaller', $result->get_message() );
+		$this->assertSame( VariantStatus::SKIPPED, $this->variants->get_for_attachment( 944 )[0]['status'] );
+		$this->assertSame( 'shared variant', file_get_contents( $this->dir . '/noise.jpg.webp' ) );
+		$this->assertSame( $other, $this->variants->get_for_attachment( 945 ) );
+	}
+
+	/**
+	 * A finished row of attachment 951 for the variant of a source in the test directory.
+	 *
+	 * @param string $name    Source file name.
+	 * @param array  $fields  Further columns.
+	 */
+	private function neighbour( $name, array $fields = array() ) {
+		$this->variants->upsert(
+			$fields + array(
+				'attachment_id'        => 951,
+				'size_name'            => 'original',
+				'format'               => 'webp',
+				'status'               => VariantStatus::DONE,
+				'source_relative_path' => $this->relative_dir . '/' . $name,
+				'relative_path'        => $this->relative_dir . '/' . $name . '.webp',
+			)
+		);
+	}
+
+	private function clean_up_the_neighbour() {
+		( new ImageCleanupService( $this->variants, $this->attachments, new FileOwnership( $this->variants ) ) )->cleanup_attachment( 951 );
+	}
+
+	public function test_a_hash_handed_over_during_the_encode_lets_the_conversion_replace_the_file() {
+		$row = $this->source( 'photo.jpg', 'jpg', 950 );
+		file_put_contents( $this->dir . '/photo.jpg.webp', 'previous variant' );
+		$this->neighbour( 'photo.jpg', array( 'file_hash' => hash( 'sha256', 'previous variant' ) ) );
+		$converter = $this->converter_acting_after_save(
+			function () {
+				$this->clean_up_the_neighbour();
+			},
+			false
+		);
+
+		$result = $this->convert_row( $converter, $row, $this->settings() );
+
+		$this->assertTrue( $result->is_success(), wp_json_encode( $result->to_array() ) );
+		$this->assertSame( VariantStatus::DONE, $this->variants->get_for_attachment( 950 )[0]['status'] );
+		$this->assertSame( hash_file( 'sha256', $this->dir . '/photo.jpg.webp' ), $this->variants->get_for_attachment( 950 )[0]['file_hash'] );
+	}
+
+	public function test_a_hash_handed_over_during_an_encode_that_fails_still_confirms_the_file() {
+		$row = $this->source( 'photo.jpg', 'jpg', 950 );
+		file_put_contents( $this->dir . '/photo.jpg.webp', 'previous variant' );
+		$this->neighbour( 'photo.jpg', array( 'file_hash' => hash( 'sha256', 'previous variant' ) ) );
+		$clean_up  = function () {
+			$this->clean_up_the_neighbour();
+		};
+		$writer    = new class( new FileOwnership( $this->variants ), $clean_up ) extends AtomicImageWriter {
+			private $before_failure;
+
+			public function __construct( FileOwnership $ownership, callable $before_failure ) {
+				parent::__construct( $ownership );
+				$this->before_failure = $before_failure;
+			}
+
+			public function write_temporary( WP_Image_Editor $editor, $target_path, $mime ) {
+				( $this->before_failure )();
+
+				return new WP_Error( 'save_failed', 'The encoder gave up.' );
+			}
+		};
+		$converter = new ImageConverter( $this->variants, $writer, $this->capabilities, $this->attachments, new FileOwnership( $this->variants ) );
+
+		$this->assertTrue( $this->convert_row( $converter, $row, $this->settings() )->is_failed() );
+
+		$failed = $this->variants->get_for_attachment( 950 )[0];
+		$this->assertSame( VariantStatus::FAILED, $failed['status'] );
+		$this->assertSame( $this->relative_dir . '/photo.jpg.webp', $failed['relative_path'], 'The path goes with the hash that was handed over.' );
+
+		$this->variants->transition( $failed['id'], VariantStatus::FAILED, VariantStatus::PENDING );
+		$result = $this->convert_row( $this->converter, $this->variants->get_for_attachment( 950 )[0], $this->settings() );
+
+		$this->assertTrue( $result->is_success(), wp_json_encode( $result->to_array() ) );
+	}
+
+	public function test_a_hash_handed_over_during_the_encode_of_a_variant_that_is_not_smaller_removes_the_old_file() {
+		file_put_contents( $this->dir . '/noise.jpg.webp', 'previous variant' );
+		$row = $this->noisy_source( 'noise.jpg', 950 );
+		$this->neighbour( 'noise.jpg', array( 'file_hash' => hash( 'sha256', 'previous variant' ) ) );
+		$converter = $this->converter_acting_after_save(
+			function () {
+				$this->clean_up_the_neighbour();
+			},
+			false
+		);
+
+		$result = $this->convert_row( $converter, $row, $this->settings( 100 ) );
+
+		$this->assertSame( 'not_smaller', $result->get_message() );
+		$this->assertFileDoesNotExist( $this->dir . '/noise.jpg.webp' );
+	}
+
+	public function test_a_variant_that_is_not_smaller_hands_the_hash_to_the_row_that_keeps_the_file() {
+		file_put_contents( $this->dir . '/noise.jpg.webp', 'previous variant' );
+		$row = $this->noisy_source(
+			'noise.jpg',
+			950,
+			array(
+				'relative_path' => $this->relative_dir . '/noise.jpg.webp',
+				'file_hash'     => hash( 'sha256', 'previous variant' ),
+			)
+		);
+		$this->neighbour( 'noise.jpg' );
+
+		$result = $this->convert_row( $this->converter, $row, $this->settings( 100 ) );
+
+		$this->assertSame( 'not_smaller', $result->get_message() );
+		$this->assertSame( hash( 'sha256', 'previous variant' ), $this->variants->get_for_attachment( 951 )[0]['file_hash'] );
+	}
+
+	public function test_a_removed_row_hands_the_hash_to_a_row_that_reserved_the_path() {
+		$row = $this->source( 'photo.jpg', 'jpg', 950 );
+		$this->neighbour( 'photo.jpg', array( 'status' => VariantStatus::PROCESSING ) );
+
+		$result = $this->convert_row( $this->converter_losing_the_row( $row['id'] ), $row, $this->settings() );
+
+		$this->assertSame( 'row_gone', $result->get_message() );
+		$this->assertSame( hash_file( 'sha256', $this->dir . '/photo.jpg.webp' ), $this->variants->get_for_attachment( 951 )[0]['file_hash'] );
+	}
+
+	public function test_the_donor_is_looked_up_only_after_the_path_is_reserved() {
+		$row   = $this->duplicate_of_a_converted_image();
+		$seen  = null;
+		$watch = function ( $query ) use ( &$seen, &$watch ) {
+			if ( 0 === strpos( $query, 'SELECT * FROM' ) && false !== strpos( $query, 'WHERE relative_path = ' ) ) {
+				remove_filter( 'query', $watch );
+				$this->variants->invalidate( 941 );
+				$seen = $this->variants->get_for_attachment( 941 )[0];
+			}
+
+			return $query;
+		};
+		add_filter( 'query', $watch );
+
+		$this->assertTrue( $this->convert_row( $this->converter, $row, $this->settings() )->is_success() );
+
+		$this->assertSame(
+			array( VariantStatus::PROCESSING, $this->relative_dir . '/photo.jpg.webp' ),
+			array( $seen['status'], $seen['relative_path'] )
+		);
 	}
 }

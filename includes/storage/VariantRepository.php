@@ -39,6 +39,13 @@ class VariantRepository {
 	const NULLABLE_COLUMNS = array( 'relative_path', 'file_hash', 'reason' );
 
 	/**
+	 * Columns that describe the file of a finished variant, apart from its path.
+	 *
+	 * @var string[]
+	 */
+	const FILE_COLUMNS = array( 'width', 'height', 'quality', 'file_size', 'source_file_size', 'file_hash', 'reason' );
+
+	/**
 	 * Columns written by upsert(), with defaults for a new row.
 	 *
 	 * @var array
@@ -293,7 +300,7 @@ class VariantRepository {
 	 * Variants generated from a given source file.
 	 *
 	 * @param string $source_relative_path Source path relative to uploads.
-	 * @return array[]
+	 * @return array[] Rows whose source path is exactly this one.
 	 */
 	public function find_by_source_path( $source_relative_path ) {
 		global $wpdb;
@@ -303,7 +310,7 @@ class VariantRepository {
 			ARRAY_A
 		);
 
-		return array_map( array( $this, 'normalize' ), (array) $rows );
+		return $this->exact_rows( (array) $rows, 'source_relative_path', $source_relative_path );
 	}
 
 	/**
@@ -321,34 +328,63 @@ class VariantRepository {
 	}
 
 	/**
-	 * Which other attachments have a variant row with one of the paths.
+	 * Variant rows that have a relative path, of any attachment and status.
 	 *
-	 * @param int      $attachment_id Attachment to ignore.
-	 * @param string[] $paths         Paths relative to uploads.
-	 * @return int[] Attachment ID keyed by path.
+	 * Not cached: the answer decides what happens to a file, so it must be current.
+	 *
+	 * @param string $relative_path Path relative to uploads.
+	 * @return array[]|null Rows ordered by id, null on a database error.
 	 */
-	public function find_other_owners( $attachment_id, array $paths ) {
+	public function find_by_path( $relative_path ) {
 		global $wpdb;
 
-		if ( empty( $paths ) ) {
-			return array();
+		// get_results() returns an empty list after an error, and a lost connection leaves no last_error either.
+		if ( false === $wpdb->query( $wpdb->prepare( 'SELECT * FROM %i WHERE relative_path = %s ORDER BY id', $this->table(), $relative_path ) ) ) {
+			return null;
 		}
 
-		$in    = implode( ', ', array_fill( 0, count( $paths ), '%s' ) );
-		$rows  = $wpdb->get_results(
-			$wpdb->prepare(
-				"SELECT attachment_id, relative_path FROM {$this->table()} WHERE attachment_id <> %d AND relative_path IN ({$in})",
-				array_merge( array( (int) $attachment_id ), $paths )
-			),
-			ARRAY_A
-		);
-		$found = array();
+		return $this->exact_rows( array_map( 'get_object_vars', $wpdb->last_result ), 'relative_path', $relative_path );
+	}
 
-		foreach ( (array) $rows as $row ) {
-			$found += array( $row['relative_path'] => (int) $row['attachment_id'] );
+	/**
+	 * Describe the shared file in the rows that did not write it.
+	 *
+	 * This is not work on those rows, so their status and updated_at stay.
+	 *
+	 * @param array[] $rows Rows to change.
+	 * @param array   $data Values of FILE_COLUMNS; other keys are ignored.
+	 * @return bool False on a database error.
+	 */
+	public function copy_file_data( array $rows, array $data ) {
+		global $wpdb;
+
+		$data = array_intersect_key( $data, array_flip( self::FILE_COLUMNS ) );
+
+		if ( ! $rows || ! $data ) {
+			return true;
 		}
 
-		return $found;
+		$sets = array();
+		$args = array( $this->table() );
+		foreach ( $data as $column => $value ) {
+			list( $placeholder, $arg ) = $this->placeholder( $column, $value );
+			$sets[]                    = "{$column} = {$placeholder}";
+			if ( null !== $arg ) {
+				$args[] = $arg;
+			}
+		}
+
+		$ids = array_map( 'intval', array_column( $rows, 'id' ) );
+		$in  = implode( ', ', array_fill( 0, count( $ids ), '%d' ) );
+
+		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- Column names are whitelisted by self::FILE_COLUMNS, every value is a bound placeholder.
+		$changed = $wpdb->query( $wpdb->prepare( 'UPDATE %i SET ' . implode( ', ', $sets ) . " WHERE id IN ({$in})", array_merge( $args, $ids ) ) );
+
+		foreach ( array_unique( array_column( $rows, 'attachment_id' ) ) as $attachment_id ) {
+			$this->invalidate( $attachment_id );
+		}
+
+		return false !== $changed;
 	}
 
 	/**
@@ -479,6 +515,8 @@ class VariantRepository {
 	/**
 	 * Bytes saved by the finished variants of one format: source size minus variant size.
 	 *
+	 * A file that several rows share is on disk once, so each path counts once.
+	 *
 	 * Variants that are not smaller than their source are never stored; the guard only
 	 * keeps unsigned arithmetic from failing on a row with unknown sizes.
 	 *
@@ -490,7 +528,8 @@ class VariantRepository {
 
 		return (int) $wpdb->get_var(
 			$wpdb->prepare(
-				"SELECT COALESCE( SUM( CASE WHEN source_file_size > file_size THEN source_file_size - file_size ELSE 0 END ), 0 ) FROM {$this->table()} WHERE status = %s AND format = %s",
+				'SELECT COALESCE( SUM( files.saved ), 0 ) FROM ( SELECT MAX( CASE WHEN source_file_size > file_size THEN source_file_size - file_size ELSE 0 END ) AS saved FROM %i WHERE status = %s AND format = %s GROUP BY CAST( relative_path AS BINARY ) ) AS files',
+				$this->table(),
 				VariantStatus::DONE,
 				$format
 			)
@@ -572,6 +611,28 @@ class VariantRepository {
 		}
 
 		return array( '%s', (string) $value );
+	}
+
+	/**
+	 * Keep the rows whose path is strictly the given one.
+	 *
+	 * The path columns compare without case and accents, while the file system tells such files apart.
+	 *
+	 * @param array[] $rows   Database rows.
+	 * @param string  $column Path column.
+	 * @param string  $path   Path the query asked for.
+	 * @return array[] Normalized rows.
+	 */
+	private function exact_rows( array $rows, $column, $path ) {
+		$exact = array();
+
+		foreach ( $rows as $row ) {
+			if ( (string) $path === $row[ $column ] ) {
+				$exact[] = $this->normalize( $row );
+			}
+		}
+
+		return $exact;
 	}
 
 	/**

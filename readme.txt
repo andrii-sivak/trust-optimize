@@ -81,7 +81,7 @@ A conversion that was started from WP-CLI or REST, one that started before an up
 
 `wp trust-optimize release <id>`
 
-The command first shows the attempt and the command that confirms it; run that command to free the attachment. It never deletes or overwrites a file. A file at a variant path that may already be the new version is kept, is not served while its record is not done, and the next conversion reports it as `target_exists_foreign`.
+The command first shows the attempt and the command that confirms it; run that command to free the attachment. It never deletes or overwrites a file. A file at a variant path that may already be the new version is kept, is not served while its record is not done, and the next conversion reports it as `target_exists_foreign`, unless another attachment shares the file and has a finished record of it.
 
 = How do I use it on a multisite network? =
 

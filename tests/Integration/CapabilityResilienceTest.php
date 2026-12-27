@@ -197,7 +197,7 @@ class CapabilityResilienceTest extends WP_UnitTestCase {
 		$settings    = new TrustOptimize\Settings\OptimizationSettings( array( 'zzz' ), array( 'zzz' ), array( 'zzz' => 80 ) );
 		$attachments = new AttachmentRepository( new DatabaseManager(), $this->variants );
 		$row      = $this->variants->get_for_attachment( 4242 )[0];
-		$converter = new TrustOptimize\Features\Optimization\ImageConverter( $this->variants, new TrustOptimize\Files\AtomicImageWriter( new TrustOptimize\Files\FileOwnership( $this->variants ) ), new CapabilityService(), $attachments );
+		$converter = new TrustOptimize\Features\Optimization\ImageConverter( $this->variants, new TrustOptimize\Files\AtomicImageWriter( new TrustOptimize\Files\FileOwnership( $this->variants ) ), new CapabilityService(), $attachments, new TrustOptimize\Files\FileOwnership( $this->variants ) );
 		$result    = $converter->convert( $row, $settings, $attachments->claim( 4242, AttachmentRepository::SOURCE_SYNC ) );
 
 		$this->assertTrue( $result->is_failed() );

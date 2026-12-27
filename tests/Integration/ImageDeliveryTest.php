@@ -125,6 +125,55 @@ class ImageDeliveryTest extends WP_UnitTestCase {
 		$this->assertStringContainsString( 'srcset="' . $url . '.webp"', $html );
 	}
 
+	public function test_an_image_without_an_id_uses_the_lowest_attachment_that_has_a_servable_variant() {
+		$variants = new TrustOptimize\Storage\VariantRepository( new TrustOptimize\Database\DatabaseManager() );
+		$resolver = new TrustOptimize\Frontend\SourceResolver( $variants, new TrustOptimize\Frontend\UploadsUrl() );
+		$add      = static function ( $attachment_id, $name, $status ) use ( $variants ) {
+			$variants->upsert(
+				array(
+					'attachment_id'        => $attachment_id,
+					'size_name'            => 'original',
+					'format'               => 'webp',
+					'status'               => $status,
+					'source_relative_path' => "resolver/{$name}.jpg",
+					'relative_path'        => "resolver/{$name}.jpg.webp",
+				)
+			);
+		};
+		$add( 3001, 'served', VariantStatus::FAILED );
+		$add( 3003, 'served', VariantStatus::DONE );
+		$add( 3002, 'served', VariantStatus::DONE );
+		$add( 3005, 'unserved', VariantStatus::PENDING );
+		$add( 3004, 'unserved', VariantStatus::FAILED );
+		$base = wp_upload_dir()['baseurl'] . '/resolver/';
+
+		$this->assertSame( 3002, $resolver->attachment_id( $base . 'served.jpg' ) );
+		$this->assertSame( 3004, $resolver->attachment_id( $base . 'unserved.jpg' ) );
+		$this->assertSame( 0, $resolver->attachment_id( $base . 'unknown.jpg' ) );
+
+		$url = $base . 'served.jpg';
+		$this->assertStringContainsString( '<picture>', apply_filters( 'the_content', '<img src="' . $url . '" alt="x">' ) );
+	}
+
+	public function test_the_url_resolver_matches_the_case_of_the_file_name() {
+		$variants = new TrustOptimize\Storage\VariantRepository( new TrustOptimize\Database\DatabaseManager() );
+		$resolver = new TrustOptimize\Frontend\SourceResolver( $variants, new TrustOptimize\Frontend\UploadsUrl() );
+		foreach ( array( 3010 => 'Photo', 3011 => 'photo' ) as $attachment_id => $name ) {
+			$variants->upsert(
+				array(
+					'attachment_id'        => $attachment_id,
+					'size_name'            => 'original',
+					'format'               => 'webp',
+					'status'               => VariantStatus::DONE,
+					'source_relative_path' => "resolver-case/{$name}.jpg",
+					'relative_path'        => "resolver-case/{$name}.jpg.webp",
+				)
+			);
+		}
+
+		$this->assertSame( 3011, $resolver->attachment_id( wp_upload_dir()['baseurl'] . '/resolver-case/photo.jpg' ) );
+	}
+
 	public function test_a_size_suffix_in_the_name_does_not_make_the_image_another_attachment() {
 		$dir = get_temp_dir();
 		copy( DIR_TESTDATA . '/images/canola.jpg', $dir . 'banner.jpg' );
