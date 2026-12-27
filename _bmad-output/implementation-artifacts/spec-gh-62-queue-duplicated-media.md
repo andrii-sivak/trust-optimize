@@ -2,7 +2,7 @@
 title: 'Queue the duplicates of an uploaded image (#62)'
 type: 'bugfix'
 created: '2026-12-27'
-status: 'in-review'
+status: 'done'
 baseline_commit: '4fe827fc7f94d17cf4de84f2123d50df74bbf6b1'
 route: 'dispatch'
 review_loop_iteration: 0
