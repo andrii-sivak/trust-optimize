@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The FAQ explains why a server can send WebP files as `image/jpeg` and how to fix it.
+
 ## [1.1.2] - 2026-12-27
 
 ### Fixed

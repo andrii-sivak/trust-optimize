@@ -99,6 +99,21 @@ Yes, when the CDN serves the uploads directory under the same path as your site,
 
 The CDN has to serve `.webp` and `.avif` files from the same origin. If it rewrites image URLs itself, switch the delivery off for it with the `trust_optimize_should_render` filter.
 
+= WebP files are served as image/jpeg =
+
+The converted files are named `photo.jpg.webp`. A server that does not know the `.webp` extension takes the type from `.jpg`. Visitors still see the images, but a CDN or a proxy can rely on the wrong header. Check one file:
+
+`curl -I https://example.com/wp-content/uploads/2026/01/photo.jpg.webp`
+
+If `Content-Type` is not `image/webp`, add this to `.htaccess` on Apache, outside the blocks that WordPress and other plugins manage:
+
+`<IfModule mod_mime.c>
+AddType image/webp .webp
+AddType image/avif .avif
+</IfModule>`
+
+On other servers map the `.webp` and `.avif` extensions to these types in the server configuration, then purge the CDN cache.
+
 = Does it change lazy loading? =
 
 No. `loading`, `fetchpriority` and `decoding` stay as WordPress sets them, so the largest image of a page is not delayed. The setting "Force lazy loading" adds `loading="lazy"` to images that have no `loading` attribute and are not `fetchpriority="high"`. To change a single image use the standard `$attr` argument of `wp_get_attachment_image()`, or the `trust_optimize_img_attributes` filter.
