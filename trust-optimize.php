@@ -11,7 +11,7 @@
  * Plugin Name:       TrustOptimize
  * Plugin URI:        https://github.com/andrii-sivak/trust-optimize
  * Description:       Converts WordPress image sizes to WebP and AVIF and serves them through picture elements.
- * Version:           1.1.1
+ * Version:           1.1.2
  * Requires at least: 7.0
  * Requires PHP:      8.0
  * Author:            Andrii Sivak
@@ -34,7 +34,7 @@ if ( ! defined( 'WPINC' ) ) {
 }
 
 // Define plugin constants
-define( 'TRUST_OPTIMIZE_VERSION', '1.1.1' );
+define( 'TRUST_OPTIMIZE_VERSION', '1.1.2' );
 define( 'TRUST_OPTIMIZE_PLUGIN_DIR', plugin_dir_path( __FILE__ ) );
 define( 'TRUST_OPTIMIZE_PLUGIN_URL', plugin_dir_url( __FILE__ ) );
 define( 'TRUST_OPTIMIZE_PLUGIN_BASENAME', plugin_basename( __FILE__ ) );

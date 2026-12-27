@@ -4,7 +4,7 @@ Tags: webp, avif, images, performance, optimization
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.1
+Stable tag: 1.1.2
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -189,6 +189,11 @@ Filters:
 
 == Changelog ==
 
+= 1.1.2 =
+* Fixes new uploads on sites with duplicated media (WPML, Polylang): an uploaded or replaced image is now optimized for every language by itself, without a bulk conversion. A translation of the image created later is picked up too.
+* Images uploaded before this update still need one bulk conversion.
+* See CHANGELOG.md in the plugin for the complete list.
+
 = 1.1.1 =
 * Fixes duplicated media (WPML, Polylang), a regression in 1.1.0: attachments that share one source file now share its WebP and AVIF files. Before, only one of them was served through `<picture>`.
 * Removing the variants of one of these attachments keeps the files the others still use.
@@ -213,6 +218,9 @@ Filters:
 * See CHANGELOG.md in the plugin for the complete list.
 
 == Upgrade Notice ==
+
+= 1.1.2 =
+New uploads are optimized for all languages by themselves on sites with duplicated media (WPML, Polylang). Run a bulk conversion once for older images and clear the page cache. No database changes.
 
 = 1.1.1 =
 Fixes missing WebP and AVIF images on sites with duplicated media (WPML, Polylang). Run a bulk conversion once after the update and clear the page cache. No database changes.
