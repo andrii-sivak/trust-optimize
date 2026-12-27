@@ -15,6 +15,7 @@ use TrustOptimize\Domain\AttachmentState;
 use TrustOptimize\Planning\VariantPlanner;
 use TrustOptimize\Processing\AttachmentProcessor;
 use TrustOptimize\Storage\AttachmentRepository;
+use TrustOptimize\Storage\VariantRepository;
 
 /**
  * Class ConversionQueue
@@ -75,30 +76,40 @@ class ConversionQueue {
 	private $database;
 
 	/**
+	 * Variant repository.
+	 *
+	 * @var VariantRepository
+	 */
+	private $variants;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param AttachmentRepository $attachments Attachment repository.
 	 * @param AttachmentProcessor  $processor   Attachment processor.
 	 * @param VariantPlanner       $planner     Variant planner.
 	 * @param DatabaseManager      $database    Database manager.
+	 * @param VariantRepository    $variants    Variant repository.
 	 */
-	public function __construct( AttachmentRepository $attachments, AttachmentProcessor $processor, VariantPlanner $planner, DatabaseManager $database ) {
+	public function __construct( AttachmentRepository $attachments, AttachmentProcessor $processor, VariantPlanner $planner, DatabaseManager $database, VariantRepository $variants ) {
 		$this->attachments = $attachments;
 		$this->processor   = $processor;
 		$this->planner     = $planner;
 		$this->database    = $database;
+		$this->variants    = $variants;
 	}
 
 	/**
-	 * Register the Action Scheduler hook and the upload handler.
+	 * Register the Action Scheduler hook and the upload handlers.
 	 */
 	public function register() {
 		add_action( self::HOOK_PROCESS, array( $this, 'process' ), 10, 1 );
 		add_filter( 'wp_generate_attachment_metadata', array( $this, 'handle_new_metadata' ), 20, 2 );
+		add_action( 'added_post_meta', array( $this, 'handle_added_meta' ), 10, 3 );
 	}
 
 	/**
-	 * Plan and queue an attachment whose metadata was just generated.
+	 * Plan and queue an attachment whose metadata was just generated, then the others that have its file.
 	 *
 	 * @param array $metadata      Attachment metadata (returned unchanged).
 	 * @param int   $attachment_id Attachment ID.
@@ -106,8 +117,39 @@ class ConversionQueue {
 	 */
 	public function handle_new_metadata( $metadata, $attachment_id ) {
 		$this->plan_and_enqueue( $attachment_id, $metadata );
+		$this->enqueue_duplicates( (int) $attachment_id );
 
 		return $metadata;
+	}
+
+	/**
+	 * Queue a duplicate that appears after its file was planned: no metadata is generated for it.
+	 *
+	 * The file and the metadata of an attachment are added in either order, so both keys are watched.
+	 * Variant rows of the file under another attachment tell a duplicate from a new upload.
+	 *
+	 * @param int    $meta_id       Meta ID.
+	 * @param int    $attachment_id Post ID.
+	 * @param string $meta_key      Meta key.
+	 */
+	public function handle_added_meta( $meta_id, $attachment_id, $meta_key ) {
+		if ( '_wp_attached_file' !== $meta_key && '_wp_attachment_metadata' !== $meta_key ) {
+			return;
+		}
+
+		$attachment_id = (int) $attachment_id;
+		$file          = $this->convertible_file( $attachment_id );
+
+		if ( null === $file || ! wp_get_attachment_metadata( $attachment_id ) ) {
+			return;
+		}
+
+		foreach ( $this->variants->find_by_source_path( $file ) as $row ) {
+			if ( $row['attachment_id'] !== $attachment_id ) {
+				$this->plan_and_enqueue( $attachment_id );
+				return;
+			}
+		}
 	}
 
 	/**
@@ -246,6 +288,43 @@ class ConversionQueue {
 		if ( function_exists( 'as_unschedule_all_actions' ) ) {
 			as_unschedule_all_actions( self::HOOK_PROCESS, null, self::GROUP );
 		}
+	}
+
+	/**
+	 * Plan and queue the other attachments of the same file, so that they take over its variants.
+	 *
+	 * A duplicate without metadata is left until the metadata is added.
+	 *
+	 * @param int $attachment_id Attachment that was just queued.
+	 */
+	private function enqueue_duplicates( $attachment_id ) {
+		$file = $this->convertible_file( $attachment_id );
+
+		if ( null === $file ) {
+			return;
+		}
+
+		foreach ( $this->attachments->find_ids_by_file( $file ) as $duplicate_id ) {
+			if ( $duplicate_id !== $attachment_id && wp_get_attachment_metadata( $duplicate_id ) ) {
+				$this->plan_and_enqueue( $duplicate_id );
+			}
+		}
+	}
+
+	/**
+	 * File of an attachment that the plugin converts.
+	 *
+	 * @param int $attachment_id Post ID.
+	 * @return string|null Value of `_wp_attached_file`; null for anything that is not converted.
+	 */
+	private function convertible_file( $attachment_id ) {
+		if ( 'attachment' !== get_post_type( $attachment_id ) || ! VariantPlanner::is_convertible_mime( get_post_mime_type( $attachment_id ) ) ) {
+			return null;
+		}
+
+		$file = (string) get_post_meta( $attachment_id, '_wp_attached_file', true );
+
+		return '' === $file ? null : $file;
 	}
 
 	/**

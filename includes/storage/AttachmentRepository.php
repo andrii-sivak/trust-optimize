@@ -150,6 +150,35 @@ class AttachmentRepository {
 	}
 
 	/**
+	 * Image attachments of a file: translation plugins keep several attachments for one file.
+	 *
+	 * @param string $file Value of `_wp_attached_file`.
+	 * @return int[] IDs of the attachments with exactly this value, in ascending order.
+	 */
+	public function find_ids_by_file( $file ) {
+		global $wpdb;
+
+		$rows = $wpdb->get_results(
+			$wpdb->prepare(
+				"SELECT m.post_id, m.meta_value FROM {$wpdb->postmeta} m INNER JOIN {$wpdb->posts} p ON p.ID = m.post_id WHERE m.meta_key = '_wp_attached_file' AND m.meta_value = %s AND p.post_type = 'attachment' AND p.post_mime_type LIKE %s ORDER BY m.post_id",
+				$file,
+				$wpdb->esc_like( 'image/' ) . '%'
+			),
+			ARRAY_A
+		);
+
+		$ids = array();
+		foreach ( (array) $rows as $row ) {
+			// The column collation ignores case and accents; the file system does not.
+			if ( $file === $row['meta_value'] ) {
+				$ids[] = (int) $row['post_id'];
+			}
+		}
+
+		return $ids;
+	}
+
+	/**
 	 * States of several attachments in one query.
 	 *
 	 * @param int[] $attachment_ids Attachment IDs.
