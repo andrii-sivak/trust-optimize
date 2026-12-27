@@ -2,7 +2,7 @@
 title: 'Queue the duplicates of an uploaded image (#62)'
 type: 'bugfix'
 created: '2026-12-27'
-status: 'ready-for-dev'
+status: 'in-review'
 baseline_commit: '4fe827fc7f94d17cf4de84f2123d50df74bbf6b1'
 route: 'dispatch'
 review_loop_iteration: 0
@@ -60,7 +60,7 @@ context:
 - `includes/storage/VariantRepository.php` -- `find_by_source_path()` l.305 is exact and indexed; reuse it for the late duplicate.
 - `includes/planning/VariantPlanner.php` -- `is_convertible_mime()` is the check for "does not convert". Do not change planning.
 - Facts:
-  - WPML copies the metadata to duplicates inside the same filter at priority 10. Core clears the meta cache before `added_post_meta`.
+  - WPML copies the metadata to duplicates inside the same filter at priority 10, but only while a duplicate has no `file` in its metadata. Uploads whose sizes are created in the browser run the filter twice, so there the duplicates keep the first metadata, without sizes (see Design Notes). Core clears the meta cache before `added_post_meta`.
   - WPML and Polylang add `_wp_attachment_metadata` before `_wp_attached_file` on a late duplicate; core uploads do it the other way round.
   - `update_post_meta()` on a missing key fires `added_post_meta`, not `updated_post_meta`.
   - Tasks have the same priority, so Action Scheduler runs them in creation order. With several runners a file may be encoded twice; the result stays correct (#58).
@@ -70,10 +70,10 @@ context:
 ## Tasks & Acceptance
 
 **Execution:**
-- [ ] `includes/storage/AttachmentRepository.php` -- lookup of attachments with the same file; tests in the matching repository test
-- [ ] `includes/queue/ConversionQueue.php`, `includes/core/Plugin.php` -- both triggers
-- [ ] `tests/Integration/DuplicatedMediaQueueTest.php` -- one test per matrix row, through the real filter and meta functions and the real queue runner. Simulate WPML with a filter at priority 10 that adds the duplicates' metadata
-- [ ] `CHANGELOG.md` -- one entry under `[Unreleased]` / Fixed
+- [x] `includes/storage/AttachmentRepository.php` -- lookup of attachments with the same file; tests in the matching repository test
+- [x] `includes/queue/ConversionQueue.php`, `includes/core/Plugin.php` -- both triggers
+- [x] `tests/Integration/DuplicatedMediaQueueTest.php` -- one test per matrix row, through the real filter and meta functions and the real queue runner. Simulate WPML with a filter at priority 10 that adds the duplicates' metadata
+- [x] `CHANGELOG.md` -- one entry under `[Unreleased]` / Fixed
 
 **Acceptance Criteria:**
 - Given any row of the matrix, then a test covers it and fails when the rule behind it is removed.
@@ -81,12 +81,25 @@ context:
 
 ## Implementation Notes
 
+- Commits: `3c56827` (public MIME check), `7f094de` (both triggers), then tests and the known limit after the review.
+- Checked on a local copy of a WPML 4.6.3 site (WordPress 7.2, two languages): an upload queued both attachments, both got the same 10 WebP files and `<picture>`; a duplicate created later through WPML was queued at once and took over the files (same inode and time). AVIF was not covered: the local encoder fails.
+
 ## Spec Change Log
 
 ## Review Triage Log
+
+| Finding | Decision |
+|---|---|
+| Browser-side uploads (block editor, WordPress 7.1+): WPML 4.6.3 leaves the duplicates without sizes | Confirmed on the site copy through REST. The cause is the duplicate's saved metadata, not the queue. Recorded as a limit and deferred; a fix changes planning and needs the owner |
+| WPML may leave an empty metadata value, so a later write fires `updated_post_meta` | Accepted: the upload filter queues that duplicate; no path found where it does not |
+| Two rules of the late trigger had no failing test | Fixed; both tests fail without their rule |
+| The WPML stand-in overwrote metadata that WPML keeps | Fixed |
+| A failed SELECT on a network site without tables | Accepted: nothing is queued and the save continues |
+| Regenerating F files in L languages plans F·L² times | Accepted: tasks do not multiply, and planning is small next to regeneration |
 
 ## Design Notes
 
 Accepted limits:
 - A file that kills workers now uses up the attempts of every duplicate, as a bulk sync already does.
 - Duplicates that already exist without variants are not found by this change; one bulk sync covers them.
+- With WPML 4.6.3 and sizes created in the browser, a duplicate's metadata has no `sizes`. Its full-size file gets variants; an `<img>` of another size with the duplicate's ID stays plain. A bulk sync reads the same metadata and does not help.
